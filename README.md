@@ -8,8 +8,8 @@ A modern Java Swing desktop application built for the **Software Design & Analys
 
 | Phase | Scope | Status | Completion Date |
 | :--- | :--- | :--- | :--- |
-| **Phase 1 — Desktop GUI** | Complete interactive Java Swing Presentation Layer (`RoleSelectFrame`, `LoginFrame`, `MainApplicationFrame`, Role Dashboards, 6 Module Panels, 10 Modal Dialogs, 60 FPS Motion UI, Custom PNG Icons, Static UI Mock Data). **Strictly GUI-only: no backend service logic, database storage, or external APIs.** | **Completed** | **November 11, 2026** |
-| **Phase 2+ — Service & Persistence** *(Upcoming)* | Business rule engines, scheduling conflict detection, automated billing calculations, persistent storage, and automated test suites. | *Planned (Future Phase)* | *TBD* |
+| **Phase 1 — Desktop GUI** | Complete interactive Java Swing Presentation Layer (`RoleSelectFrame`, `LoginFrame`, `MainApplicationFrame`, Role Dashboards, 6 Module Panels, 10 Modal Dialogs, 60 FPS Motion UI, Custom PNG Icons). | **Completed** | **November 11, 2026** |
+| **Phase 2 — Full Backend, SQLite DB & Patterns** | Embedded **SQLite JDBC** (`data/clinic.db`), SOLID multi-tier architecture, **GoF Design Patterns** (Factory Method, Iterator, Adapter, Strategy, Observer, Builder, Singleton, Facade), **CK Metrics** optimization, salted SHA-256 Auth, real-life healthcare UI images, OS receipt printing, CSV export, and automated verification suite (`run_tests.bat`). | **Completed** | **December 1, 2026** |
 
 ---
 
