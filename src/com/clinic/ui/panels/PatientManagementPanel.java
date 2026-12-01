@@ -1,12 +1,14 @@
 package com.clinic.ui.panels;
 
+import com.clinic.di.ServiceContainer;
+import com.clinic.model.Patient;
+import com.clinic.model.enums.UserRole;
+import com.clinic.patterns.ClinicEventBus;
 import com.clinic.ui.animation.ToastNotification;
+import com.clinic.ui.components.EntityTableModelAdapter;
 import com.clinic.ui.components.ModernButton;
 import com.clinic.ui.dialogs.PatientDialog;
 import com.clinic.ui.dialogs.PatientHistoryDialog;
-import com.clinic.ui.mock.MockClinicData;
-import com.clinic.ui.mock.MockClinicData.PatientRow;
-import com.clinic.ui.mock.MockClinicData.UiRole;
 import com.clinic.ui.theme.IconFactory;
 import com.clinic.ui.theme.ThemeColors;
 import com.clinic.ui.theme.UIStyle;
@@ -15,23 +17,24 @@ import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
-import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 
 /**
- * Presentation panel for Patient Registration Desk, Directory Search, and Visit History UI.
+ * Patient Registration Desk, Live Directory Search, and Visit History Panel (FR1-FR5).
  */
 public class PatientManagementPanel extends JPanel {
-    private final UiRole currentRole;
+    private final ServiceContainer services;
+    private final UserRole currentRole;
 
     private JTable patientTable;
-    private DefaultTableModel tableModel;
+    private EntityTableModelAdapter<Patient> tableModel;
     private JTextField searchField;
     private ModernButton registerBtn;
     private ModernButton updateBtn;
 
-    public PatientManagementPanel(UiRole currentRole) {
-        this.currentRole = currentRole != null ? currentRole : UiRole.RECEPTIONIST;
+    public PatientManagementPanel(ServiceContainer services, UserRole currentRole) {
+        this.services = services;
+        this.currentRole = currentRole != null ? currentRole : UserRole.RECEPTIONIST;
 
         setLayout(new BorderLayout(0, 16));
         setBackground(ThemeColors.BG_LIGHT);
@@ -40,6 +43,12 @@ public class PatientManagementPanel extends JPanel {
         initComponents();
         applyRoleVisibility();
         loadPatients();
+
+        services.eventBus().subscribe(topic -> {
+            if (ClinicEventBus.TOPIC_PATIENTS.equals(topic)) {
+                SwingUtilities.invokeLater(this::loadPatients);
+            }
+        });
     }
 
     private void initComponents() {
@@ -82,11 +91,11 @@ public class PatientManagementPanel extends JPanel {
 
         registerBtn = new ModernButton("+ Register New Patient");
         registerBtn.addActionListener(e -> {
-            PatientDialog dialog = new PatientDialog(SwingUtilities.getWindowAncestor(this), null);
+            PatientDialog dialog = new PatientDialog(SwingUtilities.getWindowAncestor(this), services, null);
             dialog.setVisible(true);
             if (dialog.isSaved()) {
                 loadPatients();
-                ToastNotification.showSuccess(this, "Patient Added", "Patient profile added to interface view.");
+                ToastNotification.showSuccess(this, "Patient Registered", "Patient saved to clinic database.");
             }
         });
 
@@ -107,25 +116,21 @@ public class PatientManagementPanel extends JPanel {
         topPanel.add(actionsBar, BorderLayout.SOUTH);
         add(topPanel, BorderLayout.NORTH);
 
-        String[] columns = {"Patient ID", "Full Name", "Date of Birth", "Gender", "Contact Number", "Address", "Emergency Contact"};
-        tableModel = new DefaultTableModel(columns, 0) {
-            @Override
-            public boolean isCellEditable(int row, int column) {
-                return false;
-            }
-        };
+        String[] cols = {"Patient ID", "Full Name", "Date of Birth", "Gender", "Phone", "Address", "Emergency Contact"};
+        tableModel = new EntityTableModelAdapter<>(cols, p -> new Object[]{
+                p.id(), p.name(), p.dob().toString(), p.gender(), p.phone(), p.address(), p.emergencyContact()
+        });
 
         patientTable = new JTable(tableModel);
         UIStyle.styleTable(patientTable);
-
-        JScrollPane scrollPane = new JScrollPane(patientTable);
-        scrollPane.setBorder(BorderFactory.createLineBorder(ThemeColors.BORDER));
-        scrollPane.getViewport().setBackground(Color.WHITE);
-        add(scrollPane, BorderLayout.CENTER);
+        JScrollPane scroll = new JScrollPane(patientTable);
+        scroll.setBorder(BorderFactory.createLineBorder(ThemeColors.BORDER));
+        scroll.getViewport().setBackground(Color.WHITE);
+        add(scroll, BorderLayout.CENTER);
     }
 
     private void applyRoleVisibility() {
-        boolean canEdit = currentRole != UiRole.ADMINISTRATOR;
+        boolean canEdit = currentRole == UserRole.RECEPTIONIST;
         registerBtn.setVisible(canEdit);
         updateBtn.setVisible(canEdit);
     }
@@ -135,49 +140,33 @@ public class PatientManagementPanel extends JPanel {
     }
 
     private void filterPatients() {
-        String query = searchField != null ? searchField.getText().trim().toLowerCase() : "";
-        tableModel.setRowCount(0);
+        String query = searchField != null ? searchField.getText() : "";
+        tableModel.setRows(services.patientService().searchPatients(query));
+    }
 
-        for (PatientRow p : MockClinicData.getPatients()) {
-            if (!query.isEmpty()) {
-                boolean match = p.id.toLowerCase().contains(query)
-                        || p.name.toLowerCase().contains(query)
-                        || p.phone.toLowerCase().contains(query);
-                if (!match) continue;
-            }
-            tableModel.addRow(new Object[]{p.id, p.name, p.dob, p.gender, p.phone, p.address, p.emergencyContact});
+    private Patient getSelectedPatient() {
+        int row = patientTable.getSelectedRow();
+        if (row < 0) {
+            ToastNotification.showWarning(this, "Selection Required", "Please select a patient from the directory first.");
+            return null;
         }
+        return tableModel.getRowAt(row);
     }
 
     private void handleUpdatePatient() {
-        int selectedRow = patientTable.getSelectedRow();
-        if (selectedRow < 0) {
-            ToastNotification.showWarning(this, "Selection Required", "Please select a patient from the table.");
-            return;
+        Patient selected = getSelectedPatient();
+        if (selected == null) return;
+        PatientDialog dialog = new PatientDialog(SwingUtilities.getWindowAncestor(this), services, selected);
+        dialog.setVisible(true);
+        if (dialog.isSaved()) {
+            loadPatients();
+            ToastNotification.showSuccess(this, "Patient Updated", "Demographics updated in SQLite database.");
         }
-
-        String patientId = (String) tableModel.getValueAt(selectedRow, 0);
-        MockClinicData.findPatientById(patientId).ifPresent(patient -> {
-            PatientDialog dialog = new PatientDialog(SwingUtilities.getWindowAncestor(this), patient);
-            dialog.setVisible(true);
-            if (dialog.isSaved()) {
-                loadPatients();
-                ToastNotification.showSuccess(this, "Demographics Updated", "Updated display details for " + patient.name);
-            }
-        });
     }
 
     private void handleViewHistory() {
-        int selectedRow = patientTable.getSelectedRow();
-        if (selectedRow < 0) {
-            ToastNotification.showWarning(this, "Selection Required", "Please select a patient from the table.");
-            return;
-        }
-
-        String patientId = (String) tableModel.getValueAt(selectedRow, 0);
-        MockClinicData.findPatientById(patientId).ifPresent(patient -> {
-            PatientHistoryDialog dialog = new PatientHistoryDialog(SwingUtilities.getWindowAncestor(this), patient);
-            dialog.setVisible(true);
-        });
+        Patient selected = getSelectedPatient();
+        if (selected == null) return;
+        new PatientHistoryDialog(SwingUtilities.getWindowAncestor(this), services, selected).setVisible(true);
     }
 }

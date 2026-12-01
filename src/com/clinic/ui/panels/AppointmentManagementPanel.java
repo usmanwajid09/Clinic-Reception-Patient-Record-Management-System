@@ -1,33 +1,38 @@
 package com.clinic.ui.panels;
 
+import com.clinic.di.ServiceContainer;
+import com.clinic.model.Appointment;
+import com.clinic.model.Doctor;
+import com.clinic.model.User;
+import com.clinic.model.enums.AppointmentStatus;
+import com.clinic.model.enums.UserRole;
+import com.clinic.patterns.ClinicEventBus;
 import com.clinic.ui.animation.ToastNotification;
+import com.clinic.ui.components.EntityTableModelAdapter;
 import com.clinic.ui.components.ModernButton;
 import com.clinic.ui.components.StatCard;
 import com.clinic.ui.dialogs.BookAppointmentDialog;
 import com.clinic.ui.dialogs.RescheduleAppointmentDialog;
-import com.clinic.ui.mock.MockClinicData;
-import com.clinic.ui.mock.MockClinicData.AppointmentRow;
-import com.clinic.ui.mock.MockClinicData.DoctorRow;
-import com.clinic.ui.mock.MockClinicData.UiRole;
-import com.clinic.ui.mock.MockClinicData.UiUser;
 import com.clinic.ui.theme.IconFactory;
 import com.clinic.ui.theme.ThemeColors;
 import com.clinic.ui.theme.UIStyle;
+import com.clinic.validation.ValidationException;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
-import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.time.LocalDate;
+import java.util.List;
 
 /**
- * Presentation panel for Appointment Scheduling, Token Display, and Queue Management UI.
+ * Appointment Scheduling, Token Display, and Queue Management Panel (FR11-FR16).
  */
 public class AppointmentManagementPanel extends JPanel {
-    private final UiUser currentUser;
+    private final ServiceContainer services;
+    private final User currentUser;
 
     private JTable appointmentTable;
-    private DefaultTableModel tableModel;
+    private EntityTableModelAdapter<Appointment> tableModel;
     private JComboBox<String> doctorFilter;
     private JComboBox<String> statusFilter;
     private JTextField dateFilterField;
@@ -41,7 +46,8 @@ public class AppointmentManagementPanel extends JPanel {
     private ModernButton cancelBtn;
     private ModernButton noShowBtn;
 
-    public AppointmentManagementPanel(UiUser currentUser) {
+    public AppointmentManagementPanel(ServiceContainer services, User currentUser) {
+        this.services = services;
         this.currentUser = currentUser;
 
         setLayout(new BorderLayout(0, 16));
@@ -51,6 +57,12 @@ public class AppointmentManagementPanel extends JPanel {
         initComponents();
         applyRoleVisibility();
         loadAppointments();
+
+        services.eventBus().subscribe(topic -> {
+            if (ClinicEventBus.TOPIC_APPOINTMENTS.equals(topic) || ClinicEventBus.TOPIC_DOCTORS.equals(topic)) {
+                SwingUtilities.invokeLater(this::loadAppointments);
+            }
+        });
     }
 
     private void initComponents() {
@@ -94,8 +106,8 @@ public class AppointmentManagementPanel extends JPanel {
         doctorFilter.setFont(UIStyle.FONT_REGULAR);
         doctorFilter.setBackground(Color.WHITE);
         doctorFilter.addItem("All Doctors");
-        for (DoctorRow d : MockClinicData.getDoctors()) {
-            doctorFilter.addItem(d.name + " (" + d.id + ")");
+        for (Doctor d : services.doctorService().getAllDoctors()) {
+            doctorFilter.addItem(d.name() + " (" + d.id() + ")");
         }
         doctorFilter.addActionListener(e -> filterAppointments());
 
@@ -133,21 +145,21 @@ public class AppointmentManagementPanel extends JPanel {
         btnBox.setOpaque(false);
 
         noShowBtn = ModernButton.secondary("Mark No-Show");
-        noShowBtn.addActionListener(e -> updateSelectedStatus("NO_SHOW"));
+        noShowBtn.addActionListener(e -> updateSelectedStatus(AppointmentStatus.NO_SHOW));
 
         rescheduleBtn = ModernButton.secondary("Reschedule");
         rescheduleBtn.addActionListener(e -> handleReschedule());
 
         cancelBtn = ModernButton.danger("Cancel");
-        cancelBtn.addActionListener(e -> updateSelectedStatus("CANCELLED"));
+        cancelBtn.addActionListener(e -> updateSelectedStatus(AppointmentStatus.CANCELLED));
 
         bookBtn = new ModernButton("+ Book Appointment");
         bookBtn.addActionListener(e -> {
-            BookAppointmentDialog dialog = new BookAppointmentDialog(SwingUtilities.getWindowAncestor(this));
+            BookAppointmentDialog dialog = new BookAppointmentDialog(SwingUtilities.getWindowAncestor(this), services);
             dialog.setVisible(true);
             if (dialog.isBooked()) {
                 loadAppointments();
-                ToastNotification.showSuccess(this, "Appointment Booked", "New appointment row added to queue view.");
+                ToastNotification.showSuccess(this, "Appointment Booked", "New appointment persisted to SQLite database.");
             }
         });
 
@@ -164,13 +176,18 @@ public class AppointmentManagementPanel extends JPanel {
         topPanel.add(toolbar, BorderLayout.SOUTH);
         add(topPanel, BorderLayout.NORTH);
 
-        String[] columns = {"Token #", "Appt ID", "Date", "Time Slot", "Patient Name", "Doctor", "Department", "Status", "Notes"};
-        tableModel = new DefaultTableModel(columns, 0) {
-            @Override
-            public boolean isCellEditable(int row, int column) {
-                return false;
-            }
-        };
+        String[] cols = {"Token #", "Appt ID", "Date", "Time Slot", "Patient", "Doctor", "Department", "Status", "Notes"};
+        tableModel = new EntityTableModelAdapter<>(cols, a -> new Object[]{
+                String.format("#%02d", a.tokenNumber()),
+                a.apptId(),
+                a.appointmentDate().toString(),
+                a.timeSlot(),
+                a.patientName() + " (" + a.patientId() + ")",
+                a.doctorName(),
+                a.department(),
+                a.status().name(),
+                a.notes()
+        });
 
         appointmentTable = new JTable(tableModel);
         UIStyle.styleTable(appointmentTable);
@@ -183,33 +200,19 @@ public class AppointmentManagementPanel extends JPanel {
     }
 
     private void applyRoleVisibility() {
-        UiRole role = currentUser != null ? currentUser.role() : UiRole.RECEPTIONIST;
-        if (role == UiRole.DOCTOR) {
-            bookBtn.setVisible(false);
-            rescheduleBtn.setVisible(false);
-            cancelBtn.setVisible(false);
-            noShowBtn.setVisible(true);
-
-            String docId = currentUser.linkedDoctorId();
-            if (docId != null) {
-                MockClinicData.findDoctorById(docId).ifPresent(doc -> {
-                    doctorFilter.removeAllItems();
-                    doctorFilter.addItem(doc.name + " (" + doc.id + ")");
+        boolean isDoctor = currentUser != null && currentUser.role() == UserRole.DOCTOR;
+        bookBtn.setVisible(!isDoctor);
+        rescheduleBtn.setVisible(!isDoctor);
+        cancelBtn.setVisible(!isDoctor);
+        noShowBtn.setVisible(!isDoctor);
+        if (isDoctor && currentUser.linkedDoctorId() != null) {
+            for (int i = 0; i < doctorFilter.getItemCount(); i++) {
+                if (doctorFilter.getItemAt(i).contains(currentUser.linkedDoctorId())) {
+                    doctorFilter.setSelectedIndex(i);
                     doctorFilter.setEnabled(false);
-                });
+                    break;
+                }
             }
-        } else if (role == UiRole.ADMINISTRATOR) {
-            bookBtn.setVisible(false);
-            rescheduleBtn.setVisible(false);
-            cancelBtn.setVisible(false);
-            noShowBtn.setVisible(false);
-            doctorFilter.setEnabled(true);
-        } else {
-            bookBtn.setVisible(true);
-            rescheduleBtn.setVisible(true);
-            cancelBtn.setVisible(true);
-            noShowBtn.setVisible(true);
-            doctorFilter.setEnabled(true);
         }
     }
 
@@ -218,89 +221,56 @@ public class AppointmentManagementPanel extends JPanel {
     }
 
     private void filterAppointments() {
-        String filterDoctorId = null;
-        if (currentUser != null && currentUser.role() == UiRole.DOCTOR && currentUser.linkedDoctorId() != null) {
-            filterDoctorId = currentUser.linkedDoctorId();
-        } else {
-            String selectedDoc = (String) doctorFilter.getSelectedItem();
-            if (selectedDoc != null && !"All Doctors".equals(selectedDoc)) {
-                int openIdx = selectedDoc.lastIndexOf('(');
-                int closeIdx = selectedDoc.lastIndexOf(')');
-                if (openIdx >= 0 && closeIdx > openIdx) {
-                    filterDoctorId = selectedDoc.substring(openIdx + 1, closeIdx);
-                }
-            }
-        }
-
+        String selectedDoc = (String) doctorFilter.getSelectedItem();
         String selectedStatus = (String) statusFilter.getSelectedItem();
         String dateText = dateFilterField.getText().trim();
 
-        tableModel.setRowCount(0);
-        int scheduledCount = 0;
-        int completedCount = 0;
-        int unfulfilledCount = 0;
+        List<Appointment> filtered = services.appointmentService().getAllAppointments().stream()
+                .filter(a -> selectedDoc == null || "All Doctors".equals(selectedDoc) || selectedDoc.contains(a.doctorId()))
+                .filter(a -> selectedStatus == null || "All Statuses".equals(selectedStatus) || a.status().name().equals(selectedStatus))
+                .filter(a -> dateText.isEmpty() || a.appointmentDate().toString().equals(dateText))
+                .toList();
 
-        for (AppointmentRow app : MockClinicData.getAppointments()) {
-            if (filterDoctorId != null && !app.doctorId.equalsIgnoreCase(filterDoctorId)) continue;
-            if (selectedStatus != null && !"All Statuses".equals(selectedStatus) && !app.status.equalsIgnoreCase(selectedStatus)) continue;
-            if (!dateText.isEmpty() && !app.date.equals(dateText)) continue;
+        tableModel.setRows(filtered);
 
-            if ("SCHEDULED".equalsIgnoreCase(app.status)) scheduledCount++;
-            else if ("COMPLETED".equalsIgnoreCase(app.status)) completedCount++;
-            else unfulfilledCount++;
+        long scheduled = filtered.stream().filter(a -> a.status() == AppointmentStatus.SCHEDULED).count();
+        long completed = filtered.stream().filter(a -> a.status() == AppointmentStatus.COMPLETED).count();
+        long missed = filtered.stream().filter(a -> a.status() == AppointmentStatus.CANCELLED || a.status() == AppointmentStatus.NO_SHOW).count();
 
-            tableModel.addRow(new Object[]{
-                    "#" + app.tokenNumber,
-                    app.apptId,
-                    app.date,
-                    app.timeSlot,
-                    app.patientName,
-                    app.doctorName,
-                    app.department,
-                    app.status,
-                    app.notes
-            });
-        }
-
-        totalScheduledCard.setValue(String.valueOf(scheduledCount));
-        totalCompletedCard.setValue(String.valueOf(completedCount));
-        totalNoShowCard.setValue(String.valueOf(unfulfilledCount));
+        totalScheduledCard.setValue(String.valueOf(scheduled));
+        totalCompletedCard.setValue(String.valueOf(completed));
+        totalNoShowCard.setValue(String.valueOf(missed));
     }
 
-    private AppointmentRow findSelectedAppointment() {
+    private Appointment getSelectedAppointment() {
         int row = appointmentTable.getSelectedRow();
         if (row < 0) {
-            ToastNotification.showWarning(this, "Selection Required", "Please select an appointment row from the table.");
+            ToastNotification.showWarning(this, "Selection Required", "Please select an appointment row first.");
             return null;
         }
-        String apptId = (String) tableModel.getValueAt(row, 1);
-        return MockClinicData.getAppointments().stream().filter(a -> a.apptId.equals(apptId)).findFirst().orElse(null);
+        return tableModel.getRowAt(row);
     }
 
     private void handleReschedule() {
-        AppointmentRow app = findSelectedAppointment();
-        if (app == null) return;
-        if (!"SCHEDULED".equalsIgnoreCase(app.status)) {
-            ToastNotification.showWarning(this, "Invalid Selection", "Only SCHEDULED appointments can be rescheduled.");
-            return;
-        }
-        RescheduleAppointmentDialog dialog = new RescheduleAppointmentDialog(SwingUtilities.getWindowAncestor(this), app);
+        Appointment appt = getSelectedAppointment();
+        if (appt == null) return;
+        RescheduleAppointmentDialog dialog = new RescheduleAppointmentDialog(SwingUtilities.getWindowAncestor(this), services, appt);
         dialog.setVisible(true);
         if (dialog.isRescheduled()) {
             loadAppointments();
-            ToastNotification.showSuccess(this, "Rescheduled", "Appointment " + app.apptId + " updated.");
+            ToastNotification.showSuccess(this, "Rescheduled", "Appointment slot updated in database.");
         }
     }
 
-    private void updateSelectedStatus(String newStatus) {
-        AppointmentRow app = findSelectedAppointment();
-        if (app == null) return;
-        if (!"SCHEDULED".equalsIgnoreCase(app.status)) {
-            ToastNotification.showWarning(this, "Invalid Selection", "Only SCHEDULED appointments can be updated.");
-            return;
+    private void updateSelectedStatus(AppointmentStatus newStatus) {
+        Appointment appt = getSelectedAppointment();
+        if (appt == null) return;
+        try {
+            services.appointmentService().updateStatus(appt.apptId(), newStatus);
+            loadAppointments();
+            ToastNotification.showInfo(this, "Status Updated", appt.apptId() + " marked " + newStatus.name());
+        } catch (ValidationException ex) {
+            ToastNotification.showWarning(this, "Action Blocked", ex.getMessage());
         }
-        app.status = newStatus;
-        loadAppointments();
-        ToastNotification.showInfo(this, "Status Updated", "Appointment " + app.apptId + " marked as " + newStatus + ".");
     }
 }

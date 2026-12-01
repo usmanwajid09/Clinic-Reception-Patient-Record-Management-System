@@ -1,14 +1,14 @@
 package com.clinic.ui;
 
+import com.clinic.di.ServiceContainer;
+import com.clinic.model.Doctor;
+import com.clinic.model.User;
+import com.clinic.model.enums.UserRole;
 import com.clinic.ui.animation.Animator;
 import com.clinic.ui.animation.ColorInterpolator;
 import com.clinic.ui.animation.ToastNotification;
 import com.clinic.ui.components.ModernButton;
 import com.clinic.ui.dialogs.DoctorAvailabilityDialog;
-import com.clinic.ui.mock.MockClinicData;
-import com.clinic.ui.mock.MockClinicData.DoctorRow;
-import com.clinic.ui.mock.MockClinicData.UiRole;
-import com.clinic.ui.mock.MockClinicData.UiUser;
 import com.clinic.ui.panels.*;
 import com.clinic.ui.theme.IconFactory;
 import com.clinic.ui.theme.ThemeColors;
@@ -20,16 +20,22 @@ import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Main Desktop Application Shell Frame (GUI Presentation Layer).
- * Features collapsible role-filtered sidebar, header profile dropdown, and dashboard card navigation.
+ * Main Desktop Application Shell Frame.
+ * Features collapsible role-filtered sidebar, header profile dropdown with avatar,
+ * live clinic status/clock bar, and PanelFactory-managed workspace panels.
  */
 public class MainApplicationFrame extends JFrame {
-    private final UiUser currentUser;
-    private final UiRole currentRole;
+    private static final DateTimeFormatter CLOCK_FMT = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy  •  hh:mm:ss a");
+
+    private final ServiceContainer services;
+    private final User currentUser;
+    private final UserRole currentRole;
     private final CardLayout cardLayout;
     private final JPanel contentCards;
     private final Map<String, NavButton> navButtons = new HashMap<>();
@@ -37,9 +43,10 @@ public class MainApplicationFrame extends JFrame {
     private JPanel sidebar;
     private JPanel brandBox;
     private JLabel versionLabel;
+    private JLabel liveClockLabel;
+    private Timer clockTimer;
     private boolean sidebarCollapsed = false;
 
-    // UI Panels
     private DashboardHomePanel dashboardPanel;
     private PatientManagementPanel patientPanel;
     private DoctorManagementPanel doctorPanel;
@@ -48,9 +55,10 @@ public class MainApplicationFrame extends JFrame {
     private BillingManagementPanel billingPanel;
     private ReportsPanel reportsPanel;
 
-    public MainApplicationFrame(UiUser currentUser) {
+    public MainApplicationFrame(ServiceContainer services, User currentUser) {
+        this.services = services;
         this.currentUser = currentUser;
-        this.currentRole = currentUser != null ? currentUser.role() : UiRole.RECEPTIONIST;
+        this.currentRole = currentUser != null ? currentUser.role() : UserRole.RECEPTIONIST;
         this.cardLayout = new CardLayout();
         this.contentCards = new JPanel(cardLayout);
 
@@ -58,50 +66,50 @@ public class MainApplicationFrame extends JFrame {
         setIconImage(IconFactory.getClinicLogo(64).getImage());
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setSize(UIBranding.APP_WIDTH, UIBranding.APP_HEIGHT);
-        setMinimumSize(new Dimension(1040, 700));
+        setMinimumSize(new Dimension(1060, 720));
 
         initComponents();
         setLocationRelativeTo(null);
+        startClock();
     }
 
     private void initComponents() {
         JPanel root = new JPanel(new BorderLayout());
         root.setBackground(ThemeColors.BG_LIGHT);
 
-        // 1. Collapsible Role-Filtered Sidebar
         sidebar = createSidebar();
         root.add(sidebar, BorderLayout.WEST);
 
-        // 2. Top Header Bar
-        JPanel headerBar = createHeaderBar();
-        root.add(headerBar, BorderLayout.NORTH);
+        JPanel mainArea = new JPanel(new BorderLayout());
+        mainArea.setOpaque(false);
 
-        // 3. Central Card Container
+        mainArea.add(createHeaderBar(), BorderLayout.NORTH);
         buildAuthorizedPanels();
-        root.add(contentCards, BorderLayout.CENTER);
+        mainArea.add(contentCards, BorderLayout.CENTER);
+        mainArea.add(createStatusFooter(), BorderLayout.SOUTH);
 
+        root.add(mainArea, BorderLayout.CENTER);
         setContentPane(root);
         showCard("DASHBOARD");
     }
 
     private void buildAuthorizedPanels() {
-        dashboardPanel = new DashboardHomePanel(currentUser, this::showCard);
+        dashboardPanel = (DashboardHomePanel) PanelFactory.createPanel("DASHBOARD", currentUser, services, this::showCard);
         contentCards.add(dashboardPanel, "DASHBOARD");
 
         switch (currentRole) {
             case DOCTOR -> {
-                consultationPanel = new DoctorConsultationPanel(currentUser);
-                appointmentPanel = new AppointmentManagementPanel(currentUser);
-
+                consultationPanel = (DoctorConsultationPanel) PanelFactory.createPanel("CONSULTATIONS", currentUser, services, this::showCard);
+                appointmentPanel = (AppointmentManagementPanel) PanelFactory.createPanel("APPOINTMENTS", currentUser, services, this::showCard);
                 contentCards.add(consultationPanel, "CONSULTATIONS");
                 contentCards.add(appointmentPanel, "APPOINTMENTS");
             }
             case RECEPTIONIST -> {
-                patientPanel = new PatientManagementPanel(currentRole);
-                doctorPanel = new DoctorManagementPanel(currentRole);
-                appointmentPanel = new AppointmentManagementPanel(currentUser);
-                billingPanel = new BillingManagementPanel();
-                reportsPanel = new ReportsPanel(UiRole.RECEPTIONIST);
+                patientPanel = (PatientManagementPanel) PanelFactory.createPanel("PATIENTS", currentUser, services, this::showCard);
+                doctorPanel = (DoctorManagementPanel) PanelFactory.createPanel("DOCTORS", currentUser, services, this::showCard);
+                appointmentPanel = (AppointmentManagementPanel) PanelFactory.createPanel("APPOINTMENTS", currentUser, services, this::showCard);
+                billingPanel = (BillingManagementPanel) PanelFactory.createPanel("BILLING", currentUser, services, this::showCard);
+                reportsPanel = (ReportsPanel) PanelFactory.createPanel("REPORTS", currentUser, services, this::showCard);
 
                 contentCards.add(patientPanel, "PATIENTS");
                 contentCards.add(doctorPanel, "DOCTORS");
@@ -110,9 +118,8 @@ public class MainApplicationFrame extends JFrame {
                 contentCards.add(reportsPanel, "REPORTS");
             }
             case ADMINISTRATOR -> {
-                doctorPanel = new DoctorManagementPanel(currentRole);
-                reportsPanel = new ReportsPanel(UiRole.ADMINISTRATOR);
-
+                doctorPanel = (DoctorManagementPanel) PanelFactory.createPanel("DOCTORS", currentUser, services, this::showCard);
+                reportsPanel = (ReportsPanel) PanelFactory.createPanel("REPORTS", currentUser, services, this::showCard);
                 contentCards.add(doctorPanel, "DOCTORS");
                 contentCards.add(reportsPanel, "REPORTS");
             }
@@ -152,18 +159,14 @@ public class MainApplicationFrame extends JFrame {
         userBox.setOpaque(false);
 
         String userDisplay = currentUser != null ? currentUser.fullName() : "Guest";
-        ImageIcon userIcon = switch (currentRole) {
-            case DOCTOR -> IconFactory.getDoctorsIcon(24);
-            case RECEPTIONIST -> IconFactory.getPatientsIcon(24);
-            case ADMINISTRATOR -> IconFactory.getReportsIcon(24);
-        };
+        ImageIcon userAvatar = IconFactory.getRoleAvatar(currentRole, 26);
 
         JPopupMenu profileMenu = new JPopupMenu();
         JMenuItem dashItem = new JMenuItem("Dashboard Home");
         dashItem.addActionListener(e -> showCard("DASHBOARD"));
-        JMenuItem switchItem = new JMenuItem("Switch Role");
+        JMenuItem switchItem = new JMenuItem("Switch Profile");
         switchItem.addActionListener(e -> handleSwitchRole());
-        JMenuItem logoutItem = new JMenuItem("Sign Out");
+        JMenuItem logoutItem = new JMenuItem("Sign Out to Role Portal");
         logoutItem.addActionListener(e -> handleLogoutToRoleSelect());
         profileMenu.add(dashItem);
         profileMenu.add(switchItem);
@@ -171,11 +174,11 @@ public class MainApplicationFrame extends JFrame {
         profileMenu.add(logoutItem);
 
         ModernButton profileDropdownBtn = ModernButton.secondary(userDisplay + " ▾");
-        profileDropdownBtn.setIcon(userIcon);
+        profileDropdownBtn.setIcon(userAvatar);
         profileDropdownBtn.setIconTextGap(8);
         profileDropdownBtn.addActionListener(e -> profileMenu.show(profileDropdownBtn, 0, profileDropdownBtn.getHeight()));
 
-        ModernButton switchRoleBtn = new ModernButton("Switch Profile");
+        ModernButton switchRoleBtn = new ModernButton("Switch Role");
         switchRoleBtn.addActionListener(e -> handleLogoutToRoleSelect());
 
         userBox.add(profileDropdownBtn);
@@ -183,8 +186,33 @@ public class MainApplicationFrame extends JFrame {
 
         header.add(titleBox, BorderLayout.WEST);
         header.add(userBox, BorderLayout.EAST);
-
         return header;
+    }
+
+    private JPanel createStatusFooter() {
+        JPanel footer = new JPanel(new BorderLayout());
+        footer.setBackground(ThemeColors.SURFACE);
+        footer.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createMatteBorder(1, 0, 0, 0, ThemeColors.BORDER),
+                new EmptyBorder(6, 20, 6, 24)
+        ));
+
+        JLabel dbStatus = new JLabel("● SQLite Database Connected (data/clinic.db)  •  Active Role: " + currentRole.getDisplayName());
+        dbStatus.setFont(UIStyle.FONT_SMALL);
+        dbStatus.setForeground(ThemeColors.SUCCESS);
+
+        liveClockLabel = new JLabel(LocalDateTime.now().format(CLOCK_FMT));
+        liveClockLabel.setFont(UIStyle.FONT_SMALL);
+        liveClockLabel.setForeground(ThemeColors.TEXT_SECONDARY);
+
+        footer.add(dbStatus, BorderLayout.WEST);
+        footer.add(liveClockLabel, BorderLayout.EAST);
+        return footer;
+    }
+
+    private void startClock() {
+        clockTimer = new Timer(1000, e -> liveClockLabel.setText(LocalDateTime.now().format(CLOCK_FMT)));
+        clockTimer.start();
     }
 
     private JPanel createSidebar() {
@@ -197,11 +225,11 @@ public class MainApplicationFrame extends JFrame {
         brandBox.setLayout(new BoxLayout(brandBox, BoxLayout.Y_AXIS));
         brandBox.setOpaque(false);
 
-        JLabel brandName = new JLabel("CLINIC DESKTOP");
+        JLabel brandName = new JLabel("SHIFA CLINIC DESKTOP");
         brandName.setFont(new Font("Segoe UI", Font.BOLD, 15));
         brandName.setForeground(ThemeColors.PRIMARY_LIGHT);
 
-        JLabel subLabel = new JLabel("Healthcare Suite UI");
+        JLabel subLabel = new JLabel("Outpatient Management");
         subLabel.setFont(UIStyle.FONT_SMALL);
         subLabel.setForeground(ThemeColors.TEXT_MUTED);
 
@@ -211,17 +239,12 @@ public class MainApplicationFrame extends JFrame {
         roleBadge.setFont(new Font("Segoe UI", Font.BOLD, 10));
         roleBadge.setOpaque(true);
         roleBadge.setBorder(new EmptyBorder(3, 8, 3, 8));
-
-        if (currentRole == UiRole.DOCTOR) {
-            roleBadge.setBackground(new Color(13, 148, 136));
-            roleBadge.setForeground(Color.WHITE);
-        } else if (currentRole == UiRole.RECEPTIONIST) {
-            roleBadge.setBackground(new Color(2, 132, 199));
-            roleBadge.setForeground(Color.WHITE);
-        } else {
-            roleBadge.setBackground(new Color(124, 58, 237));
-            roleBadge.setForeground(Color.WHITE);
-        }
+        roleBadge.setForeground(Color.WHITE);
+        roleBadge.setBackground(switch (currentRole) {
+            case DOCTOR -> new Color(13, 148, 136);
+            case RECEPTIONIST -> new Color(2, 132, 199);
+            case ADMINISTRATOR -> new Color(124, 58, 237);
+        });
         badgePanel.add(roleBadge);
 
         brandBox.add(brandName);
@@ -230,7 +253,6 @@ public class MainApplicationFrame extends JFrame {
         brandBox.add(Box.createVerticalStrut(8));
         brandBox.add(badgePanel);
         brandBox.add(Box.createVerticalStrut(22));
-
         sb.add(brandBox, BorderLayout.NORTH);
 
         JPanel navMenu = new JPanel();
@@ -238,7 +260,6 @@ public class MainApplicationFrame extends JFrame {
         navMenu.setOpaque(false);
 
         addNavButton(navMenu, "DASHBOARD", "Dashboard", IconFactory.getClinicLogo(24));
-
         switch (currentRole) {
             case DOCTOR -> {
                 addNavButton(navMenu, "CONSULTATIONS", "Clinical Workstation", IconFactory.getWorkstationIcon(24));
@@ -257,12 +278,11 @@ public class MainApplicationFrame extends JFrame {
                 addNavButton(navMenu, "REPORTS", "Analytics & Revenue", IconFactory.getReportsIcon(24));
             }
         }
-
         sb.add(navMenu, BorderLayout.CENTER);
 
         JPanel bottomBox = new JPanel(new BorderLayout());
         bottomBox.setOpaque(false);
-        versionLabel = new JLabel("Role: " + currentRole.getDisplayName());
+        versionLabel = new JLabel("Phase 2 • Full DB Edition");
         versionLabel.setFont(UIStyle.FONT_SMALL);
         versionLabel.setForeground(ThemeColors.TEXT_MUTED);
         bottomBox.add(versionLabel, BorderLayout.SOUTH);
@@ -286,7 +306,6 @@ public class MainApplicationFrame extends JFrame {
     private void addNavButton(JPanel containerPanel, String cardKey, String text, Icon icon) {
         NavButton btn = new NavButton(text, icon);
         btn.addActionListener(e -> showCard(cardKey));
-
         navButtons.put(cardKey, btn);
         containerPanel.add(btn);
         containerPanel.add(Box.createVerticalStrut(6));
@@ -297,58 +316,50 @@ public class MainApplicationFrame extends JFrame {
             openDoctorAvailabilityDialog();
             return;
         }
-
         cardLayout.show(contentCards, cardKey);
-
         for (Map.Entry<String, NavButton> entry : navButtons.entrySet()) {
             entry.getValue().setActive(entry.getKey().equals(cardKey));
         }
 
-        if ("DASHBOARD".equals(cardKey) && dashboardPanel != null) {
-            dashboardPanel.refreshStats();
-        } else if ("PATIENTS".equals(cardKey) && patientPanel != null) {
-            patientPanel.loadPatients();
-        } else if ("DOCTORS".equals(cardKey) && doctorPanel != null) {
-            doctorPanel.loadDoctors();
-        } else if ("APPOINTMENTS".equals(cardKey) && appointmentPanel != null) {
-            appointmentPanel.loadAppointments();
-        } else if ("CONSULTATIONS".equals(cardKey) && consultationPanel != null) {
-            consultationPanel.loadDoctorQueue();
-        } else if ("BILLING".equals(cardKey) && billingPanel != null) {
-            billingPanel.loadBills();
-        } else if ("REPORTS".equals(cardKey) && reportsPanel != null) {
-            reportsPanel.runReports();
-        }
+        if ("DASHBOARD".equals(cardKey) && dashboardPanel != null) dashboardPanel.refreshStats();
+        else if ("PATIENTS".equals(cardKey) && patientPanel != null) patientPanel.loadPatients();
+        else if ("DOCTORS".equals(cardKey) && doctorPanel != null) doctorPanel.loadDoctors();
+        else if ("APPOINTMENTS".equals(cardKey) && appointmentPanel != null) appointmentPanel.loadAppointments();
+        else if ("CONSULTATIONS".equals(cardKey) && consultationPanel != null) consultationPanel.loadDoctorQueue();
+        else if ("BILLING".equals(cardKey) && billingPanel != null) billingPanel.loadBills();
+        else if ("REPORTS".equals(cardKey) && reportsPanel != null) reportsPanel.runReports();
     }
 
     private void openDoctorAvailabilityDialog() {
         String docId = currentUser != null && currentUser.linkedDoctorId() != null ? currentUser.linkedDoctorId() : "DOC-101";
-        DoctorRow doc = MockClinicData.findDoctorById(docId).orElse(null);
+        Doctor doc = services.doctorService().findById(docId).orElse(null);
         if (doc == null) return;
 
-        DoctorAvailabilityDialog dialog = new DoctorAvailabilityDialog(this, doc);
+        DoctorAvailabilityDialog dialog = new DoctorAvailabilityDialog(this, services, doc);
         dialog.setVisible(true);
         if (dialog.isUpdated()) {
             if (dashboardPanel != null) dashboardPanel.refreshStats();
-            if (consultationPanel != null) consultationPanel.loadDoctorQueue();
-            ToastNotification.showSuccess(dashboardPanel, "Duty Availability Updated", doc.name + " is now marked " + doc.status + ".");
+            if (consultationPanel != null) consultationPanel.refreshDutyButtonLabel();
+            ToastNotification.showSuccess(dashboardPanel, "Duty Availability Updated", doc.name() + " status updated.");
         }
     }
 
     private void handleSwitchRole() {
+        if (clockTimer != null) clockTimer.stop();
         dispose();
-        SwingUtilities.invokeLater(() -> {
-            LoginFrame loginFrame = new LoginFrame(currentRole);
-            loginFrame.setVisible(true);
-        });
+        SwingUtilities.invokeLater(() -> new LoginFrame(services, currentRole).setVisible(true));
     }
 
     private void handleLogoutToRoleSelect() {
+        if (clockTimer != null) clockTimer.stop();
         dispose();
-        SwingUtilities.invokeLater(() -> {
-            RoleSelectFrame roleSelect = new RoleSelectFrame();
-            roleSelect.setVisible(true);
-        });
+        SwingUtilities.invokeLater(() -> new RoleSelectFrame(services).setVisible(true));
+    }
+
+    @Override
+    public void dispose() {
+        if (clockTimer != null) clockTimer.stop();
+        super.dispose();
     }
 
     private static class NavButton extends JButton {
@@ -361,12 +372,10 @@ public class MainApplicationFrame extends JFrame {
             super(text);
             this.fullText = text;
             setToolTipText(text);
-
             if (icon != null) {
                 setIcon(icon);
                 setIconTextGap(12);
             }
-
             setFont(UIStyle.FONT_BOLD);
             setForeground(ThemeColors.TEXT_ON_DARK);
             setHorizontalAlignment(SwingConstants.LEFT);
@@ -378,15 +387,8 @@ public class MainApplicationFrame extends JFrame {
             setCursor(new Cursor(Cursor.HAND_CURSOR));
 
             addMouseListener(new MouseAdapter() {
-                @Override
-                public void mouseEntered(MouseEvent e) {
-                    if (!isActive) animateHover(1.0f);
-                }
-
-                @Override
-                public void mouseExited(MouseEvent e) {
-                    if (!isActive) animateHover(0.0f);
-                }
+                @Override public void mouseEntered(MouseEvent e) { if (!isActive) animateHover(1.0f); }
+                @Override public void mouseExited(MouseEvent e) { if (!isActive) animateHover(0.0f); }
             });
         }
 
@@ -397,12 +399,9 @@ public class MainApplicationFrame extends JFrame {
         }
 
         private void animateHover(float target) {
-            if (animTimer != null && animTimer.isRunning()) {
-                animTimer.stop();
-            }
+            if (animTimer != null && animTimer.isRunning()) animTimer.stop();
             final float start = hoverProgress;
             final float delta = target - start;
-
             animTimer = Animator.animate(130, Animator.Easing.EASE_OUT_QUAD, p -> {
                 hoverProgress = start + delta * p;
                 repaint();
@@ -420,19 +419,13 @@ public class MainApplicationFrame extends JFrame {
         protected void paintComponent(Graphics g) {
             Graphics2D g2 = (Graphics2D) g.create();
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-
-            int w = getWidth();
-            int h = getHeight();
-
             if (isActive) {
                 g2.setColor(ThemeColors.SIDEBAR_ACTIVE);
-                g2.fillRoundRect(0, 0, w, h, 8, 8);
+                g2.fillRoundRect(0, 0, getWidth(), getHeight(), 8, 8);
             } else if (hoverProgress > 0.02f) {
-                Color hoverBg = ColorInterpolator.blend(ThemeColors.SIDEBAR_BG, ThemeColors.SIDEBAR_HOVER, hoverProgress);
-                g2.setColor(hoverBg);
-                g2.fillRoundRect(0, 0, w, h, 8, 8);
+                g2.setColor(ColorInterpolator.blend(ThemeColors.SIDEBAR_BG, ThemeColors.SIDEBAR_HOVER, hoverProgress));
+                g2.fillRoundRect(0, 0, getWidth(), getHeight(), 8, 8);
             }
-
             g2.dispose();
             super.paintComponent(g);
         }

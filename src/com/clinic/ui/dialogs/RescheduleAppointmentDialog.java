@@ -1,108 +1,104 @@
 package com.clinic.ui.dialogs;
 
+import com.clinic.di.ServiceContainer;
+import com.clinic.model.Appointment;
+import com.clinic.model.Doctor;
 import com.clinic.ui.components.ModernButton;
-import com.clinic.ui.mock.MockClinicData;
-import com.clinic.ui.mock.MockClinicData.AppointmentRow;
-import com.clinic.ui.mock.MockClinicData.DoctorRow;
-import com.clinic.ui.theme.IconFactory;
 import com.clinic.ui.theme.ThemeColors;
 import com.clinic.ui.theme.UIStyle;
+import com.clinic.validation.ValidationException;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 
 /**
- * Modal UI dialog for updating an appointment date and time slot visually.
+ * Modal Dialog for Rescheduling an Appointment with FR13 Conflict Checking (FR14).
  */
 public class RescheduleAppointmentDialog extends JDialog {
-    private final AppointmentRow appointment;
+    private final ServiceContainer services;
+    private final Appointment appointment;
     private boolean rescheduled = false;
 
     private JTextField dateField;
     private JComboBox<String> slotCombo;
 
-    public RescheduleAppointmentDialog(Window owner, AppointmentRow appointment) {
-        super(owner, "Reschedule Appointment #" + appointment.apptId, ModalityType.APPLICATION_MODAL);
+    public RescheduleAppointmentDialog(Window owner, ServiceContainer services, Appointment appointment) {
+        super(owner, "Reschedule Appointment - " + appointment.apptId(), ModalityType.APPLICATION_MODAL);
+        this.services = services;
         this.appointment = appointment;
 
-        initComponents();
-        pack();
+        setSize(430, 290);
         setResizable(false);
         setLocationRelativeTo(owner);
+        initComponents();
     }
 
     private void initComponents() {
-        JPanel root = new JPanel(new BorderLayout(0, 16));
+        JPanel root = new JPanel(new BorderLayout(0, 14));
         root.setBackground(ThemeColors.BG_LIGHT);
         root.setBorder(new EmptyBorder(20, 24, 20, 24));
 
-        JPanel headerPanel = new JPanel(new BorderLayout());
-        headerPanel.setOpaque(false);
-        JLabel titleLabel = new JLabel("Reschedule Appointment", IconFactory.getAppointmentsIcon(24), SwingConstants.LEFT);
-        titleLabel.setIconTextGap(10);
-        titleLabel.setFont(UIStyle.FONT_TITLE);
-        titleLabel.setForeground(ThemeColors.TEXT_PRIMARY);
+        JLabel title = new JLabel(appointment.patientName() + " with " + appointment.doctorName());
+        title.setFont(UIStyle.FONT_HEADER);
+        title.setForeground(ThemeColors.PRIMARY_DARK);
+        root.add(title, BorderLayout.NORTH);
 
-        JLabel subtitleLabel = new JLabel("Choose an updated date and consultation time slot");
-        subtitleLabel.setFont(UIStyle.FONT_SMALL);
-        subtitleLabel.setForeground(ThemeColors.TEXT_SECONDARY);
+        JPanel form = UIStyle.createCard();
+        form.setLayout(new GridLayout(2, 2, 10, 12));
 
-        headerPanel.add(titleLabel, BorderLayout.NORTH);
-        headerPanel.add(subtitleLabel, BorderLayout.SOUTH);
-        root.add(headerPanel, BorderLayout.NORTH);
+        dateField = UIStyle.createStyledTextField(14);
+        dateField.setText(appointment.appointmentDate().toString());
 
-        JPanel card = UIStyle.createCard();
-        card.setLayout(new GridBagLayout());
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.insets = new Insets(8, 8, 8, 8);
-
-        dateField = UIStyle.createStyledTextField(16);
-        dateField.setText(appointment.date);
-
-        DoctorRow doc = MockClinicData.findDoctorById(appointment.doctorId).orElse(null);
-        java.util.List<String> slots = doc != null ? doc.slots : MockClinicData.STANDARD_SLOTS;
-        slotCombo = new JComboBox<>(slots.toArray(new String[0]));
-        slotCombo.setSelectedItem(appointment.timeSlot);
+        slotCombo = new JComboBox<>();
         slotCombo.setFont(UIStyle.FONT_REGULAR);
         slotCombo.setBackground(Color.WHITE);
+        Doctor doc = services.doctorService().findById(appointment.doctorId()).orElse(null);
+        if (doc != null) {
+            for (String s : doc.timeSlots()) {
+                slotCombo.addItem(s);
+            }
+        }
+        slotCombo.setSelectedItem(appointment.timeSlot());
 
-        gbc.gridx = 0; gbc.gridy = 0;
-        card.add(new JLabel("New Date (YYYY-MM-DD):"), gbc);
-        gbc.gridx = 1;
-        card.add(dateField, gbc);
+        JLabel dateLbl = new JLabel("New Date (YYYY-MM-DD):");
+        dateLbl.setFont(UIStyle.FONT_BOLD);
+        JLabel slotLbl = new JLabel("New Time Slot:");
+        slotLbl.setFont(UIStyle.FONT_BOLD);
 
-        gbc.gridx = 0; gbc.gridy = 1;
-        card.add(new JLabel("New Consultation Slot:"), gbc);
-        gbc.gridx = 1;
-        card.add(slotCombo, gbc);
+        form.add(dateLbl);
+        form.add(dateField);
+        form.add(slotLbl);
+        form.add(slotCombo);
+        root.add(form, BorderLayout.CENTER);
 
-        root.add(card, BorderLayout.CENTER);
-
-        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
-        footer.setOpaque(false);
-
+        JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        btnRow.setOpaque(false);
         ModernButton cancelBtn = ModernButton.secondary("Cancel");
         cancelBtn.addActionListener(e -> dispose());
-
-        ModernButton saveBtn = new ModernButton("Save Reschedule");
+        ModernButton saveBtn = new ModernButton("Save New Slot");
         saveBtn.addActionListener(e -> handleSave());
-
-        footer.add(cancelBtn);
-        footer.add(saveBtn);
-        root.add(footer, BorderLayout.SOUTH);
+        btnRow.add(cancelBtn);
+        btnRow.add(saveBtn);
+        root.add(btnRow, BorderLayout.SOUTH);
 
         setContentPane(root);
     }
 
     private void handleSave() {
-        String newDate = dateField.getText().trim();
-        String newSlot = (String) slotCombo.getSelectedItem();
-        if (!newDate.isEmpty()) appointment.date = newDate;
-        if (newSlot != null) appointment.timeSlot = newSlot;
-        this.rescheduled = true;
-        dispose();
+        try {
+            LocalDate newDate = LocalDate.parse(dateField.getText().trim());
+            String newSlot = (String) slotCombo.getSelectedItem();
+            services.appointmentService().rescheduleAppointment(appointment.apptId(), newDate, newSlot);
+            rescheduled = true;
+            dispose();
+        } catch (DateTimeParseException ex) {
+            JOptionPane.showMessageDialog(this, "Invalid date format. Use YYYY-MM-DD.", "Validation Error", JOptionPane.WARNING_MESSAGE);
+        } catch (ValidationException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Reschedule Conflict", JOptionPane.WARNING_MESSAGE);
+        }
     }
 
     public boolean isRescheduled() {

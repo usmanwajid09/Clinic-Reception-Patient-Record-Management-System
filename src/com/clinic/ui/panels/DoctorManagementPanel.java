@@ -1,13 +1,16 @@
 package com.clinic.ui.panels;
 
+import com.clinic.config.AppConfig;
+import com.clinic.di.ServiceContainer;
+import com.clinic.model.Doctor;
+import com.clinic.model.enums.UserRole;
+import com.clinic.patterns.ClinicEventBus;
 import com.clinic.ui.animation.ToastNotification;
+import com.clinic.ui.components.EntityTableModelAdapter;
 import com.clinic.ui.components.ModernButton;
 import com.clinic.ui.dialogs.DoctorAvailabilityDialog;
 import com.clinic.ui.dialogs.DoctorDialog;
 import com.clinic.ui.dialogs.DoctorScheduleDialog;
-import com.clinic.ui.mock.MockClinicData;
-import com.clinic.ui.mock.MockClinicData.DoctorRow;
-import com.clinic.ui.mock.MockClinicData.UiRole;
 import com.clinic.ui.theme.IconFactory;
 import com.clinic.ui.theme.ThemeColors;
 import com.clinic.ui.theme.UIBranding;
@@ -15,17 +18,17 @@ import com.clinic.ui.theme.UIStyle;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
-import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 
 /**
- * Presentation panel for Clinician Directory, Schedule Configuration, and Duty Availability UI.
+ * Clinician Directory, Schedule Configuration, and Duty Availability Panel (FR6-FR10).
  */
 public class DoctorManagementPanel extends JPanel {
-    private final UiRole currentRole;
+    private final ServiceContainer services;
+    private final UserRole currentRole;
 
     private JTable doctorTable;
-    private DefaultTableModel tableModel;
+    private EntityTableModelAdapter<Doctor> tableModel;
     private JComboBox<String> departmentFilter;
     private JComboBox<String> specializationFilter;
 
@@ -33,8 +36,9 @@ public class DoctorManagementPanel extends JPanel {
     private ModernButton scheduleBtn;
     private ModernButton availBtn;
 
-    public DoctorManagementPanel(UiRole currentRole) {
-        this.currentRole = currentRole != null ? currentRole : UiRole.ADMINISTRATOR;
+    public DoctorManagementPanel(ServiceContainer services, UserRole currentRole) {
+        this.services = services;
+        this.currentRole = currentRole != null ? currentRole : UserRole.ADMINISTRATOR;
 
         setLayout(new BorderLayout(0, 16));
         setBackground(ThemeColors.BG_LIGHT);
@@ -43,6 +47,12 @@ public class DoctorManagementPanel extends JPanel {
         initComponents();
         applyRoleVisibility();
         loadDoctors();
+
+        services.eventBus().subscribe(topic -> {
+            if (ClinicEventBus.TOPIC_DOCTORS.equals(topic)) {
+                SwingUtilities.invokeLater(this::loadDoctors);
+            }
+        });
     }
 
     private void initComponents() {
@@ -75,7 +85,7 @@ public class DoctorManagementPanel extends JPanel {
         departmentFilter.setFont(UIStyle.FONT_REGULAR);
         departmentFilter.setBackground(Color.WHITE);
         departmentFilter.addItem("All Departments");
-        for (String d : MockClinicData.DEPARTMENTS) {
+        for (String d : AppConfig.DEPARTMENTS) {
             departmentFilter.addItem(d);
         }
         departmentFilter.addActionListener(e -> filterDoctors());
@@ -98,12 +108,12 @@ public class DoctorManagementPanel extends JPanel {
 
         registerBtn = new ModernButton("+ Register Doctor");
         registerBtn.addActionListener(e -> {
-            DoctorDialog dialog = new DoctorDialog(SwingUtilities.getWindowAncestor(this));
+            DoctorDialog dialog = new DoctorDialog(SwingUtilities.getWindowAncestor(this), services);
             dialog.setVisible(true);
             if (dialog.isSaved()) {
                 populateSpecFilter();
                 loadDoctors();
-                ToastNotification.showSuccess(this, "Doctor Added", "New clinician card added to directory view.");
+                ToastNotification.showSuccess(this, "Doctor Registered", "New clinician saved to SQLite database.");
             }
         });
 
@@ -125,12 +135,16 @@ public class DoctorManagementPanel extends JPanel {
         add(topPanel, BorderLayout.NORTH);
 
         String[] columns = {"Doctor ID", "Doctor Name", "Department", "Specialization", "Qualifications", "Consultation Fee", "Working Days", "Today's Status"};
-        tableModel = new DefaultTableModel(columns, 0) {
-            @Override
-            public boolean isCellEditable(int row, int column) {
-                return false;
-            }
-        };
+        tableModel = new EntityTableModelAdapter<>(columns, d -> new Object[]{
+                d.id(),
+                d.name(),
+                d.department(),
+                d.specialization(),
+                d.qualification(),
+                UIBranding.CURRENCY_SYMBOL + String.format("%,.0f", d.fee()),
+                d.workingDaysSummary(),
+                d.availabilityStatus().name()
+        });
 
         doctorTable = new JTable(tableModel);
         UIStyle.styleTable(doctorTable);
@@ -144,19 +158,22 @@ public class DoctorManagementPanel extends JPanel {
 
     private void populateSpecFilter() {
         if (specializationFilter == null) return;
+        String current = (String) specializationFilter.getSelectedItem();
         specializationFilter.removeAllItems();
         specializationFilter.addItem("All Specializations");
-        MockClinicData.getDoctors().stream()
-                .map(d -> d.specialization)
+        services.doctorService().getAllDoctors().stream()
+                .map(Doctor::specialization)
                 .distinct()
                 .sorted()
                 .forEach(specializationFilter::addItem);
+        if (current != null) specializationFilter.setSelectedItem(current);
     }
 
     private void applyRoleVisibility() {
-        boolean isAdmin = currentRole == UiRole.ADMINISTRATOR;
+        boolean isAdmin = currentRole == UserRole.ADMINISTRATOR;
         registerBtn.setVisible(isAdmin);
         scheduleBtn.setVisible(isAdmin);
+        availBtn.setVisible(isAdmin || currentRole == UserRole.RECEPTIONIST);
     }
 
     public void loadDoctors() {
@@ -164,61 +181,39 @@ public class DoctorManagementPanel extends JPanel {
     }
 
     private void filterDoctors() {
-        String selectedDept = (String) departmentFilter.getSelectedItem();
-        String selectedSpec = (String) specializationFilter.getSelectedItem();
+        String dept = (String) departmentFilter.getSelectedItem();
+        String spec = (String) specializationFilter.getSelectedItem();
+        tableModel.setRows(services.doctorService().filterDoctors(dept, spec));
+    }
 
-        tableModel.setRowCount(0);
-        for (DoctorRow doc : MockClinicData.getDoctors()) {
-            if (selectedDept != null && !"All Departments".equals(selectedDept) && !doc.department.equalsIgnoreCase(selectedDept)) {
-                continue;
-            }
-            if (selectedSpec != null && !"All Specializations".equals(selectedSpec) && !doc.specialization.equalsIgnoreCase(selectedSpec)) {
-                continue;
-            }
-            tableModel.addRow(new Object[]{
-                    doc.id,
-                    doc.name,
-                    doc.department,
-                    doc.specialization,
-                    doc.qualification,
-                    UIBranding.CURRENCY_SYMBOL + String.format("%.2f", doc.fee),
-                    doc.workingDays,
-                    doc.status
-            });
+    private Doctor getSelectedDoctor() {
+        int row = doctorTable.getSelectedRow();
+        if (row < 0) {
+            ToastNotification.showWarning(this, "Selection Required", "Please select a doctor from the directory first.");
+            return null;
         }
+        return tableModel.getRowAt(row);
     }
 
     private void handleScheduleConfig() {
-        int row = doctorTable.getSelectedRow();
-        if (row < 0) {
-            ToastNotification.showWarning(this, "Selection Required", "Please select a clinician from the table first.");
-            return;
+        Doctor doc = getSelectedDoctor();
+        if (doc == null) return;
+        DoctorScheduleDialog dialog = new DoctorScheduleDialog(SwingUtilities.getWindowAncestor(this), services, doc);
+        dialog.setVisible(true);
+        if (dialog.isSaved()) {
+            loadDoctors();
+            ToastNotification.showSuccess(this, "Schedule Saved", "Working days and slots updated for " + doc.name());
         }
-        String docId = (String) tableModel.getValueAt(row, 0);
-        MockClinicData.findDoctorById(docId).ifPresent(doc -> {
-            DoctorScheduleDialog dialog = new DoctorScheduleDialog(SwingUtilities.getWindowAncestor(this), doc);
-            dialog.setVisible(true);
-            if (dialog.isSaved()) {
-                loadDoctors();
-                ToastNotification.showSuccess(this, "Schedule Updated", "Working days updated for " + doc.name);
-            }
-        });
     }
 
     private void handleAvailabilityToggle() {
-        int row = doctorTable.getSelectedRow();
-        if (row < 0) {
-            ToastNotification.showWarning(this, "Selection Required", "Please select a clinician from the table first.");
-            return;
+        Doctor doc = getSelectedDoctor();
+        if (doc == null) return;
+        DoctorAvailabilityDialog dialog = new DoctorAvailabilityDialog(SwingUtilities.getWindowAncestor(this), services, doc);
+        dialog.setVisible(true);
+        if (dialog.isUpdated()) {
+            loadDoctors();
+            ToastNotification.showSuccess(this, "Availability Updated", doc.name() + " duty status saved.");
         }
-        String docId = (String) tableModel.getValueAt(row, 0);
-        MockClinicData.findDoctorById(docId).ifPresent(doc -> {
-            DoctorAvailabilityDialog dialog = new DoctorAvailabilityDialog(SwingUtilities.getWindowAncestor(this), doc);
-            dialog.setVisible(true);
-            if (dialog.isUpdated()) {
-                loadDoctors();
-                ToastNotification.showSuccess(this, "Status Updated", "Duty status adjusted for " + doc.name);
-            }
-        });
     }
 }

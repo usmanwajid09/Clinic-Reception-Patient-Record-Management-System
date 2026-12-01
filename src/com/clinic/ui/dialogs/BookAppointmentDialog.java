@@ -1,159 +1,158 @@
 package com.clinic.ui.dialogs;
 
+import com.clinic.di.ServiceContainer;
+import com.clinic.model.Doctor;
+import com.clinic.model.Patient;
 import com.clinic.ui.components.ModernButton;
-import com.clinic.ui.mock.MockClinicData;
-import com.clinic.ui.mock.MockClinicData.AppointmentRow;
-import com.clinic.ui.mock.MockClinicData.DoctorRow;
-import com.clinic.ui.mock.MockClinicData.PatientRow;
-import com.clinic.ui.theme.IconFactory;
 import com.clinic.ui.theme.ThemeColors;
 import com.clinic.ui.theme.UIStyle;
+import com.clinic.validation.ValidationException;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 
 /**
- * Modal UI form dialog for Booking an Appointment in the prototype interface.
+ * Modal Dialog for Booking Appointments with Real-Time FR13 Double-Booking Prevention.
  */
 public class BookAppointmentDialog extends JDialog {
+    private final ServiceContainer services;
     private boolean booked = false;
 
-    private JComboBox<PatientRow> patientCombo;
-    private JComboBox<DoctorRow> doctorCombo;
+    private JComboBox<Patient> patientCombo;
+    private JComboBox<Doctor> doctorCombo;
     private JTextField dateField;
     private JComboBox<String> slotCombo;
+    private JLabel slotStatusLabel;
     private JTextField notesField;
 
-    public BookAppointmentDialog(Window owner) {
+    public BookAppointmentDialog(Window owner, ServiceContainer services) {
         super(owner, "Book New Appointment", ModalityType.APPLICATION_MODAL);
-
-        initComponents();
-        pack();
+        this.services = services;
+        setSize(500, 440);
         setResizable(false);
         setLocationRelativeTo(owner);
+        initComponents();
     }
 
     private void initComponents() {
-        JPanel root = new JPanel(new BorderLayout(0, 16));
+        JPanel root = new JPanel(new BorderLayout(0, 14));
         root.setBackground(ThemeColors.BG_LIGHT);
         root.setBorder(new EmptyBorder(20, 24, 20, 24));
 
-        JPanel headerPanel = new JPanel(new BorderLayout());
-        headerPanel.setOpaque(false);
-        JLabel titleLabel = new JLabel("Schedule New Appointment", IconFactory.getAppointmentsIcon(24), SwingConstants.LEFT);
-        titleLabel.setIconTextGap(10);
-        titleLabel.setFont(UIStyle.FONT_TITLE);
-        titleLabel.setForeground(ThemeColors.TEXT_PRIMARY);
+        JLabel title = new JLabel("Schedule Outpatient Appointment");
+        title.setFont(UIStyle.FONT_TITLE);
+        title.setForeground(ThemeColors.PRIMARY_DARK);
+        root.add(title, BorderLayout.NORTH);
 
-        JLabel subtitleLabel = new JLabel("Select patient, clinician, date, and consultation time slot");
-        subtitleLabel.setFont(UIStyle.FONT_SMALL);
-        subtitleLabel.setForeground(ThemeColors.TEXT_SECONDARY);
+        JPanel form = UIStyle.createCard();
+        form.setLayout(new GridLayout(6, 2, 10, 10));
 
-        headerPanel.add(titleLabel, BorderLayout.NORTH);
-        headerPanel.add(subtitleLabel, BorderLayout.SOUTH);
-        root.add(headerPanel, BorderLayout.NORTH);
-
-        JPanel card = UIStyle.createCard();
-        card.setLayout(new GridBagLayout());
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.insets = new Insets(8, 8, 8, 8);
-
-        patientCombo = new JComboBox<>(MockClinicData.getPatients().toArray(new PatientRow[0]));
+        patientCombo = new JComboBox<>(services.patientService().getAllPatients().toArray(new Patient[0]));
         patientCombo.setFont(UIStyle.FONT_REGULAR);
         patientCombo.setBackground(Color.WHITE);
 
-        doctorCombo = new JComboBox<>(MockClinicData.getDoctors().toArray(new DoctorRow[0]));
+        doctorCombo = new JComboBox<>(services.doctorService().getAllDoctors().toArray(new Doctor[0]));
         doctorCombo.setFont(UIStyle.FONT_REGULAR);
         doctorCombo.setBackground(Color.WHITE);
-        doctorCombo.addActionListener(e -> updateSlots());
 
-        dateField = UIStyle.createStyledTextField(18);
+        dateField = UIStyle.createStyledTextField(14);
         dateField.setText(LocalDate.now().toString());
 
         slotCombo = new JComboBox<>();
         slotCombo.setFont(UIStyle.FONT_REGULAR);
         slotCombo.setBackground(Color.WHITE);
-        updateSlots();
+
+        slotStatusLabel = new JLabel("Select a slot to check availability");
+        slotStatusLabel.setFont(UIStyle.FONT_SMALL);
 
         notesField = UIStyle.createStyledTextField(18);
 
-        int row = 0;
-        addFormRow(card, gbc, row++, "Select Patient *:", patientCombo);
-        addFormRow(card, gbc, row++, "Select Doctor *:", doctorCombo);
-        addFormRow(card, gbc, row++, "Appointment Date (YYYY-MM-DD):", dateField);
-        addFormRow(card, gbc, row++, "Consultation Time Slot:", slotCombo);
-        addFormRow(card, gbc, row++, "Chief Complaint / Notes:", notesField);
+        doctorCombo.addActionListener(e -> refreshSlots());
+        slotCombo.addActionListener(e -> checkSlotConflict());
+        dateField.addActionListener(e -> checkSlotConflict());
 
-        root.add(card, BorderLayout.CENTER);
+        addRow(form, "Patient *:", patientCombo);
+        addRow(form, "Doctor *:", doctorCombo);
+        addRow(form, "Date (YYYY-MM-DD) *:", dateField);
+        addRow(form, "Time Slot *:", slotCombo);
+        addRow(form, "Slot Availability:", slotStatusLabel);
+        addRow(form, "Visit Reason / Notes:", notesField);
 
-        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
-        footer.setOpaque(false);
+        refreshSlots();
+        root.add(form, BorderLayout.CENTER);
 
+        JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        btnRow.setOpaque(false);
         ModernButton cancelBtn = ModernButton.secondary("Cancel");
         cancelBtn.addActionListener(e -> dispose());
-
-        ModernButton confirmBtn = new ModernButton("Confirm Booking");
-        confirmBtn.addActionListener(e -> handleBooking());
-
-        footer.add(cancelBtn);
-        footer.add(confirmBtn);
-        root.add(footer, BorderLayout.SOUTH);
+        ModernButton bookBtn = new ModernButton("Confirm Booking");
+        bookBtn.addActionListener(e -> handleBook());
+        btnRow.add(cancelBtn);
+        btnRow.add(bookBtn);
+        root.add(btnRow, BorderLayout.SOUTH);
 
         setContentPane(root);
     }
 
-    private void addFormRow(JPanel panel, GridBagConstraints gbc, int row, String labelText, JComponent input) {
-        gbc.gridx = 0;
-        gbc.gridy = row;
-        gbc.weightx = 0.35;
-        JLabel lbl = new JLabel(labelText);
+    private void addRow(JPanel p, String label, JComponent field) {
+        JLabel lbl = new JLabel(label);
         lbl.setFont(UIStyle.FONT_BOLD);
-        lbl.setForeground(ThemeColors.TEXT_PRIMARY);
-        panel.add(lbl, gbc);
-
-        gbc.gridx = 1;
-        gbc.weightx = 0.65;
-        panel.add(input, gbc);
+        p.add(lbl);
+        p.add(field);
     }
 
-    private void updateSlots() {
+    private void refreshSlots() {
         slotCombo.removeAllItems();
-        DoctorRow doc = (DoctorRow) doctorCombo.getSelectedItem();
+        Doctor doc = (Doctor) doctorCombo.getSelectedItem();
         if (doc != null) {
-            for (String s : doc.slots) {
+            for (String s : doc.timeSlots()) {
                 slotCombo.addItem(s);
             }
         }
+        checkSlotConflict();
     }
 
-    private void handleBooking() {
-        PatientRow patient = (PatientRow) patientCombo.getSelectedItem();
-        DoctorRow doctor = (DoctorRow) doctorCombo.getSelectedItem();
+    private void checkSlotConflict() {
+        Doctor doc = (Doctor) doctorCombo.getSelectedItem();
         String slot = (String) slotCombo.getSelectedItem();
-        if (patient == null || doctor == null || slot == null) return;
+        if (doc == null || slot == null) return;
+        try {
+            LocalDate date = LocalDate.parse(dateField.getText().trim());
+            boolean occupied = services.appointmentService().isSlotOccupied(doc.id(), date, slot, null);
+            if (occupied) {
+                slotStatusLabel.setText("● OCCUPIED (Double-Booking Blocked)");
+                slotStatusLabel.setForeground(ThemeColors.DANGER);
+            } else {
+                slotStatusLabel.setText("● AVAILABLE");
+                slotStatusLabel.setForeground(ThemeColors.SUCCESS);
+            }
+        } catch (DateTimeParseException ex) {
+            slotStatusLabel.setText("Enter valid YYYY-MM-DD date");
+            slotStatusLabel.setForeground(ThemeColors.WARNING);
+        }
+    }
 
-        String dateStr = dateField.getText().trim();
-        if (dateStr.isEmpty()) dateStr = LocalDate.now().toString();
-
-        MockClinicData.getAppointments().add(new AppointmentRow(
-                MockClinicData.nextTokenNumber(),
-                MockClinicData.nextAppointmentId(),
-                dateStr,
-                slot,
-                patient.id,
-                patient.name,
-                doctor.id,
-                doctor.name,
-                doctor.department,
-                "SCHEDULED",
-                notesField.getText().trim()
-        ));
-
-        this.booked = true;
-        dispose();
+    private void handleBook() {
+        Patient patient = (Patient) patientCombo.getSelectedItem();
+        Doctor doctor = (Doctor) doctorCombo.getSelectedItem();
+        String slot = (String) slotCombo.getSelectedItem();
+        if (patient == null || doctor == null || slot == null) {
+            JOptionPane.showMessageDialog(this, "Please select patient, doctor, and time slot.", "Validation Error", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        try {
+            LocalDate date = LocalDate.parse(dateField.getText().trim());
+            services.appointmentService().bookAppointment(patient.id(), doctor.id(), date, slot, notesField.getText());
+            booked = true;
+            dispose();
+        } catch (DateTimeParseException ex) {
+            JOptionPane.showMessageDialog(this, "Invalid date format. Use YYYY-MM-DD.", "Validation Error", JOptionPane.WARNING_MESSAGE);
+        } catch (ValidationException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Booking Conflict / Validation", JOptionPane.WARNING_MESSAGE);
+        }
     }
 
     public boolean isBooked() {

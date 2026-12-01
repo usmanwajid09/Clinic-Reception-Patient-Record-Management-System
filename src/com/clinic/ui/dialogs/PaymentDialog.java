@@ -1,130 +1,115 @@
 package com.clinic.ui.dialogs;
 
+import com.clinic.config.AppConfig;
+import com.clinic.di.ServiceContainer;
+import com.clinic.model.Bill;
+import com.clinic.model.enums.PaymentMethod;
 import com.clinic.ui.components.ModernButton;
-import com.clinic.ui.mock.MockClinicData;
-import com.clinic.ui.mock.MockClinicData.BillRow;
-import com.clinic.ui.theme.IconFactory;
 import com.clinic.ui.theme.ThemeColors;
-import com.clinic.ui.theme.UIBranding;
 import com.clinic.ui.theme.UIStyle;
+import com.clinic.validation.ValidationException;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
 
 /**
- * Modal UI dialog for displaying invoice breakdown and choosing payment method.
+ * Modal Dialog for Cashier Payment Settlement using PaymentStrategyFactory (FR24, FR25).
  */
 public class PaymentDialog extends JDialog {
-    private final BillRow bill;
+    private final ServiceContainer services;
+    private final Bill bill;
     private boolean paid = false;
-    private JComboBox<String> methodCombo;
+    private String settlementNote = "";
 
-    public PaymentDialog(Window owner, BillRow bill) {
-        super(owner, "Process Payment - Invoice #" + bill.billId, ModalityType.APPLICATION_MODAL);
+    private JComboBox<PaymentMethod> methodCombo;
+    private JTextField tenderedField;
+
+    public PaymentDialog(Window owner, ServiceContainer services, Bill bill) {
+        super(owner, "Record Payment - " + bill.billId(), ModalityType.APPLICATION_MODAL);
+        this.services = services;
         this.bill = bill;
 
-        initComponents();
-        pack();
+        setSize(450, 390);
         setResizable(false);
         setLocationRelativeTo(owner);
+        initComponents();
     }
 
     private void initComponents() {
-        JPanel root = new JPanel(new BorderLayout(0, 16));
+        JPanel root = new JPanel(new BorderLayout(0, 14));
         root.setBackground(ThemeColors.BG_LIGHT);
         root.setBorder(new EmptyBorder(20, 24, 20, 24));
 
-        JPanel headerPanel = new JPanel(new BorderLayout());
-        headerPanel.setOpaque(false);
-        JLabel titleLabel = new JLabel("Record Consultation Payment", IconFactory.getBillingIcon(24), SwingConstants.LEFT);
-        titleLabel.setIconTextGap(10);
-        titleLabel.setFont(UIStyle.FONT_TITLE);
-        titleLabel.setForeground(ThemeColors.TEXT_PRIMARY);
+        JLabel title = new JLabel("Invoice Settlement: " + bill.billId());
+        title.setFont(UIStyle.FONT_TITLE);
+        title.setForeground(ThemeColors.PRIMARY_DARK);
+        root.add(title, BorderLayout.NORTH);
 
-        JLabel subtitleLabel = new JLabel("Review fee breakdown and select payment method");
-        subtitleLabel.setFont(UIStyle.FONT_SMALL);
-        subtitleLabel.setForeground(ThemeColors.TEXT_SECONDARY);
+        JPanel form = UIStyle.createCard();
+        form.setLayout(new GridLayout(6, 2, 10, 10));
 
-        headerPanel.add(titleLabel, BorderLayout.NORTH);
-        headerPanel.add(subtitleLabel, BorderLayout.SOUTH);
-        root.add(headerPanel, BorderLayout.NORTH);
+        addInfoRow(form, "Patient:", bill.patientName() + " (" + bill.patientId() + ")");
+        addInfoRow(form, "Doctor Fee:", AppConfig.CURRENCY_SYMBOL + String.format("%,.2f", bill.doctorFee()));
+        addInfoRow(form, "Clinic Charge:", AppConfig.CURRENCY_SYMBOL + String.format("%,.2f", bill.clinicCharge()));
+        addInfoRow(form, "Total Payable:", AppConfig.CURRENCY_SYMBOL + String.format("%,.2f", bill.totalAmount()));
 
-        JPanel card = UIStyle.createCard();
-        card.setLayout(new GridLayout(6, 2, 8, 8));
-
-        addSummaryRow(card, "Invoice Number:", bill.billId);
-        addSummaryRow(card, "Patient Name:", bill.patientName);
-        addSummaryRow(card, "Attending Doctor:", bill.doctorName);
-        addSummaryRow(card, "Consultation Fee:", UIBranding.CURRENCY_SYMBOL + String.format("%.2f", bill.doctorFee));
-        addSummaryRow(card, "Clinic Service Charge:", UIBranding.CURRENCY_SYMBOL + String.format("%.2f", bill.clinicCharge));
-        addSummaryRow(card, "Total Amount Due:", UIBranding.CURRENCY_SYMBOL + String.format("%.2f", bill.totalAmount));
-
-        JPanel methodPanel = UIStyle.createCard();
-        methodPanel.setLayout(new BorderLayout(8, 8));
-        JLabel methodLabel = new JLabel("Payment Method:");
-        methodLabel.setFont(UIStyle.FONT_BOLD);
-        methodPanel.add(methodLabel, BorderLayout.WEST);
-
-        methodCombo = new JComboBox<>(new String[]{"Cash", "Card", "Online Transfer"});
+        methodCombo = new JComboBox<>(PaymentMethod.values());
         methodCombo.setFont(UIStyle.FONT_REGULAR);
         methodCombo.setBackground(Color.WHITE);
-        methodPanel.add(methodCombo, BorderLayout.CENTER);
 
-        JPanel centerPanel = new JPanel(new BorderLayout(0, 10));
-        centerPanel.setOpaque(false);
-        centerPanel.add(card, BorderLayout.CENTER);
-        centerPanel.add(methodPanel, BorderLayout.SOUTH);
-        root.add(centerPanel, BorderLayout.CENTER);
+        tenderedField = UIStyle.createStyledTextField(14);
+        tenderedField.setText(String.format("%.2f", bill.totalAmount()));
 
-        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
-        footer.setOpaque(false);
+        JLabel mLbl = new JLabel("Payment Method:");
+        mLbl.setFont(UIStyle.FONT_BOLD);
+        JLabel tLbl = new JLabel("Amount Tendered (Rs.):");
+        tLbl.setFont(UIStyle.FONT_BOLD);
 
+        form.add(mLbl);
+        form.add(methodCombo);
+        form.add(tLbl);
+        form.add(tenderedField);
+
+        root.add(form, BorderLayout.CENTER);
+
+        JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        btnRow.setOpaque(false);
         ModernButton cancelBtn = ModernButton.secondary("Cancel");
         cancelBtn.addActionListener(e -> dispose());
-
-        ModernButton payBtn = ModernButton.success("Mark as Paid (" + UIBranding.CURRENCY_SYMBOL + String.format("%.2f", bill.totalAmount) + ")");
-        payBtn.addActionListener(e -> handlePayment());
-
-        footer.add(cancelBtn);
-        footer.add(payBtn);
-        root.add(footer, BorderLayout.SOUTH);
+        ModernButton payBtn = ModernButton.success("Confirm Payment");
+        payBtn.addActionListener(e -> handlePay());
+        btnRow.add(cancelBtn);
+        btnRow.add(payBtn);
+        root.add(btnRow, BorderLayout.SOUTH);
 
         setContentPane(root);
     }
 
-    private void addSummaryRow(JPanel panel, String label, String value) {
-        JLabel l = new JLabel(label);
-        l.setFont(UIStyle.FONT_REGULAR);
-        l.setForeground(ThemeColors.TEXT_SECONDARY);
-
-        JLabel v = new JLabel(value);
-        v.setFont(UIStyle.FONT_BOLD);
-        v.setForeground(ThemeColors.TEXT_PRIMARY);
-
-        panel.add(l);
-        panel.add(v);
+    private void addInfoRow(JPanel p, String label, String value) {
+        JLabel lbl = new JLabel(label);
+        lbl.setFont(UIStyle.FONT_BOLD);
+        JLabel val = new JLabel(value);
+        val.setFont(UIStyle.FONT_REGULAR);
+        val.setForeground(ThemeColors.TEXT_PRIMARY);
+        p.add(lbl);
+        p.add(val);
     }
 
-    private void handlePayment() {
-        bill.status = "PAID";
-        bill.method = (String) methodCombo.getSelectedItem();
-        if (bill.receiptNumber == null) {
-            bill.receiptNumber = MockClinicData.nextReceiptNumber();
-        }
-        this.paid = true;
-        dispose();
-
-        int choice = JOptionPane.showConfirmDialog(getOwner(),
-                "Invoice marked as PAID.\nOpen printable receipt preview?",
-                "Payment Recorded", JOptionPane.YES_NO_OPTION, JOptionPane.INFORMATION_MESSAGE);
-
-        if (choice == JOptionPane.YES_OPTION) {
-            new PrintableReceiptDialog(getOwner(), bill).setVisible(true);
+    private void handlePay() {
+        try {
+            double tendered = Double.parseDouble(tenderedField.getText().trim());
+            PaymentMethod method = (PaymentMethod) methodCombo.getSelectedItem();
+            settlementNote = services.billingService().recordPayment(bill.billId(), method, tendered);
+            paid = true;
+            dispose();
+        } catch (NumberFormatException ex) {
+            JOptionPane.showMessageDialog(this, "Enter a valid numeric amount.", "Validation Error", JOptionPane.WARNING_MESSAGE);
+        } catch (ValidationException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Payment Error", JOptionPane.WARNING_MESSAGE);
         }
     }
 
-    public boolean isPaid() {
-        return paid;
-    }
+    public boolean isPaid() { return paid; }
+    public String getSettlementNote() { return settlementNote; }
 }

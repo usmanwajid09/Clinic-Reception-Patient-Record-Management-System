@@ -1,8 +1,7 @@
 package com.clinic.ui.dialogs;
 
+import com.clinic.model.PrescriptionItem;
 import com.clinic.ui.components.ModernButton;
-import com.clinic.ui.mock.MockClinicData.RxItemRow;
-import com.clinic.ui.theme.IconFactory;
 import com.clinic.ui.theme.ThemeColors;
 import com.clinic.ui.theme.UIStyle;
 
@@ -11,128 +10,92 @@ import javax.swing.border.EmptyBorder;
 import java.awt.*;
 
 /**
- * Modal UI dialog for composing a medication entry in the prescription table.
+ * Modal Dialog for Adding Medicine Name, Dosage, Frequency, Duration & Instructions (FR21).
  */
 public class PrescriptionItemDialog extends JDialog {
-    private RxItemRow createdItem;
+    private PrescriptionItem createdItem;
 
-    private JTextField medicineNameField;
+    private JTextField medicineField;
     private JTextField dosageField;
     private JComboBox<String> frequencyCombo;
     private JTextField durationField;
     private JTextField instructionsField;
 
     public PrescriptionItemDialog(Window owner) {
-        super(owner, "Add Prescribed Medicine", ModalityType.APPLICATION_MODAL);
-        initComponents();
-        pack();
+        super(owner, "Add Medication to Prescription", ModalityType.APPLICATION_MODAL);
+        setSize(440, 360);
         setResizable(false);
         setLocationRelativeTo(owner);
+        initComponents();
     }
 
     private void initComponents() {
-        JPanel root = new JPanel(new BorderLayout(0, 16));
+        JPanel root = new JPanel(new BorderLayout(0, 14));
         root.setBackground(ThemeColors.BG_LIGHT);
         root.setBorder(new EmptyBorder(20, 24, 20, 24));
 
-        JPanel headerPanel = new JPanel(new BorderLayout());
-        headerPanel.setOpaque(false);
-        JLabel titleLabel = new JLabel("Prescribe Medication", IconFactory.getWorkstationIcon(24), SwingConstants.LEFT);
-        titleLabel.setIconTextGap(10);
-        titleLabel.setFont(UIStyle.FONT_TITLE);
-        titleLabel.setForeground(ThemeColors.TEXT_PRIMARY);
+        JLabel title = new JLabel("Electronic Prescription Item");
+        title.setFont(UIStyle.FONT_TITLE);
+        title.setForeground(ThemeColors.PRIMARY_DARK);
+        root.add(title, BorderLayout.NORTH);
 
-        JLabel subtitleLabel = new JLabel("Specify medicine name, dosage, frequency, and duration");
-        subtitleLabel.setFont(UIStyle.FONT_SMALL);
-        subtitleLabel.setForeground(ThemeColors.TEXT_SECONDARY);
+        JPanel form = UIStyle.createCard();
+        form.setLayout(new GridLayout(5, 2, 10, 10));
 
-        headerPanel.add(titleLabel, BorderLayout.NORTH);
-        headerPanel.add(subtitleLabel, BorderLayout.SOUTH);
-        root.add(headerPanel, BorderLayout.NORTH);
-
-        JPanel card = UIStyle.createCard();
-        card.setLayout(new GridBagLayout());
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.insets = new Insets(6, 6, 6, 6);
-
-        medicineNameField = UIStyle.createStyledTextField(20);
-        dosageField = UIStyle.createStyledTextField(20);
-        dosageField.setText("1 Tablet");
-
+        medicineField = UIStyle.createStyledTextField(16);
+        dosageField = UIStyle.createStyledTextField(16);
+        dosageField.setText("500mg");
         frequencyCombo = new JComboBox<>(new String[]{
-                "Once daily (OD) - Morning",
-                "Once daily (HS) - At bedtime",
-                "Twice daily (BD) - 1-0-1",
-                "Three times daily (TDS) - 1-1-1",
-                "Four times daily (QID) - Every 6 hrs",
-                "As needed (SOS) - For pain/fever"
+                "1-0-1 (Twice Daily)", "1-1-1 (Three Times Daily)", "1-0-0 (Morning)", "0-0-1 (Night)", "SOS (As Needed)"
         });
         frequencyCombo.setFont(UIStyle.FONT_REGULAR);
         frequencyCombo.setBackground(Color.WHITE);
+        durationField = UIStyle.createStyledTextField(16);
+        durationField.setText("5 Days");
+        instructionsField = UIStyle.createStyledTextField(16);
+        instructionsField.setText("After meals");
 
-        durationField = UIStyle.createStyledTextField(20);
-        durationField.setText("5 days");
+        addRow(form, "Medicine Name *:", medicineField);
+        addRow(form, "Dosage *:", dosageField);
+        addRow(form, "Frequency *:", frequencyCombo);
+        addRow(form, "Duration *:", durationField);
+        addRow(form, "Instructions:", instructionsField);
 
-        instructionsField = UIStyle.createStyledTextField(20);
-        instructionsField.setText("Take after meals with water.");
+        root.add(form, BorderLayout.CENTER);
 
-        int row = 0;
-        addFormRow(card, gbc, row++, "Medicine Name *:", medicineNameField);
-        addFormRow(card, gbc, row++, "Dosage *:", dosageField);
-        addFormRow(card, gbc, row++, "Frequency:", frequencyCombo);
-        addFormRow(card, gbc, row++, "Duration:", durationField);
-        addFormRow(card, gbc, row++, "Instructions:", instructionsField);
-
-        root.add(card, BorderLayout.CENTER);
-
-        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
-        footer.setOpaque(false);
-
+        JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        btnRow.setOpaque(false);
         ModernButton cancelBtn = ModernButton.secondary("Cancel");
         cancelBtn.addActionListener(e -> dispose());
-
-        ModernButton addBtn = new ModernButton("Add to Prescription");
+        ModernButton addBtn = new ModernButton("Add Medicine");
         addBtn.addActionListener(e -> handleAdd());
-
-        footer.add(cancelBtn);
-        footer.add(addBtn);
-        root.add(footer, BorderLayout.SOUTH);
+        btnRow.add(cancelBtn);
+        btnRow.add(addBtn);
+        root.add(btnRow, BorderLayout.SOUTH);
 
         setContentPane(root);
     }
 
-    private void addFormRow(JPanel panel, GridBagConstraints gbc, int row, String labelText, JComponent input) {
-        gbc.gridx = 0;
-        gbc.gridy = row;
-        gbc.weightx = 0.35;
-        JLabel lbl = new JLabel(labelText);
+    private void addRow(JPanel p, String label, JComponent field) {
+        JLabel lbl = new JLabel(label);
         lbl.setFont(UIStyle.FONT_BOLD);
-        lbl.setForeground(ThemeColors.TEXT_PRIMARY);
-        panel.add(lbl, gbc);
-
-        gbc.gridx = 1;
-        gbc.weightx = 0.65;
-        panel.add(input, gbc);
+        p.add(lbl);
+        p.add(field);
     }
 
     private void handleAdd() {
-        String name = medicineNameField.getText().trim();
-        if (name.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Please enter a medicine name.", "Input Required", JOptionPane.WARNING_MESSAGE);
+        String med = medicineField.getText().trim();
+        String dose = dosageField.getText().trim();
+        String dur = durationField.getText().trim();
+        if (med.isBlank() || dose.isBlank() || dur.isBlank()) {
+            JOptionPane.showMessageDialog(this, "Medicine name, dosage, and duration are required.", "Validation Error", JOptionPane.WARNING_MESSAGE);
             return;
         }
-        this.createdItem = new RxItemRow(
-                name,
-                dosageField.getText().trim(),
-                (String) frequencyCombo.getSelectedItem(),
-                durationField.getText().trim(),
-                instructionsField.getText().trim()
-        );
+        createdItem = new PrescriptionItem(med, dose, (String) frequencyCombo.getSelectedItem(), dur, instructionsField.getText().trim());
         dispose();
     }
 
-    public RxItemRow getCreatedItem() {
+    public PrescriptionItem getCreatedItem() {
         return createdItem;
     }
 }

@@ -131,5 +131,75 @@ public final class IconFactory {
     public static ImageIcon getClinicLogo(int size) {
         return getIcon("clinic_logo", size);
     }
+
+    public static ImageIcon getRoleAvatar(com.clinic.model.enums.UserRole role, int size) {
+        String filename = switch (role) {
+            case RECEPTIONIST -> "avatar_receptionist.png";
+            case DOCTOR -> "avatar_doctor.png";
+            case ADMINISTRATOR -> "avatar_admin.png";
+        };
+        return loadScaledCircularImage(filename, size);
+    }
+
+    public static ImageIcon getHeroBanner(int width, int height) {
+        return loadScaledRoundedImage("clinic_hero_banner.png", width, height, 16);
+    }
+
+    public static ImageIcon getEmptyQueueIllustration(int width, int height) {
+        return loadScaledRoundedImage("empty_queue.png", width, height, 12);
+    }
+
+    private static BufferedImage loadImageAsset(String filename) {
+        try (InputStream is = IconFactory.class.getResourceAsStream("/com/clinic/ui/images/" + filename)) {
+            if (is != null) {
+                return ImageIO.read(is);
+            }
+        } catch (Exception ignored) {}
+        for (String path : new String[]{"src/com/clinic/ui/images/" + filename, "bin/com/clinic/ui/images/" + filename}) {
+            File f = new File(path);
+            if (f.exists()) {
+                try {
+                    return ImageIO.read(f);
+                } catch (Exception ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private static ImageIcon loadScaledCircularImage(String filename, int size) {
+        String key = "circle_" + filename + "_" + size;
+        if (cache.containsKey(key)) return cache.get(key);
+        BufferedImage raw = loadImageAsset(filename);
+        if (raw == null) return getClinicLogo(size);
+
+        BufferedImage out = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g2 = out.createGraphics();
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        g2.setClip(new java.awt.geom.Ellipse2D.Float(0, 0, size, size));
+        g2.drawImage(raw, 0, 0, size, size, null);
+        g2.dispose();
+        ImageIcon icon = new ImageIcon(out);
+        cache.put(key, icon);
+        return icon;
+    }
+
+    private static ImageIcon loadScaledRoundedImage(String filename, int width, int height, int arc) {
+        String key = "rect_" + filename + "_" + width + "x" + height;
+        if (cache.containsKey(key)) return cache.get(key);
+        BufferedImage raw = loadImageAsset(filename);
+        if (raw == null) return getClinicLogo(Math.min(width, height));
+
+        BufferedImage out = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g2 = out.createGraphics();
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+        g2.setClip(new java.awt.geom.RoundRectangle2D.Float(0, 0, width, height, arc, arc));
+        g2.drawImage(raw, 0, 0, width, height, null);
+        g2.dispose();
+        ImageIcon icon = new ImageIcon(out);
+        cache.put(key, icon);
+        return icon;
+    }
 }
 

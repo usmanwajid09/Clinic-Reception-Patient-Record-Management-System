@@ -1,41 +1,42 @@
 package com.clinic.ui.dialogs;
 
+import com.clinic.di.ServiceContainer;
+import com.clinic.model.Patient;
 import com.clinic.ui.components.ModernButton;
-import com.clinic.ui.mock.MockClinicData;
-import com.clinic.ui.mock.MockClinicData.PatientRow;
-import com.clinic.ui.theme.IconFactory;
 import com.clinic.ui.theme.ThemeColors;
 import com.clinic.ui.theme.UIStyle;
+import com.clinic.validation.ValidationException;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 
 /**
- * Modal UI form dialog for Patient Registration and Demographic Updates.
+ * Modal Dialog for Registering or Updating Patient Demographics (FR1, FR3, FR5).
  */
 public class PatientDialog extends JDialog {
-    private final PatientRow existingPatient;
+    private final ServiceContainer services;
+    private final Patient existingPatient;
     private boolean saved = false;
 
     private JTextField nameField;
     private JTextField dobField;
     private JComboBox<String> genderCombo;
+    private JTextField phoneField;
     private JTextField addressField;
-    private JTextField contactField;
-    private JTextField emergencyContactField;
+    private JTextField emergencyField;
 
-    public PatientDialog(Window owner, PatientRow existingPatient) {
-        super(owner, existingPatient == null ? "Register New Patient" : "Update Patient Information", ModalityType.APPLICATION_MODAL);
+    public PatientDialog(Window owner, ServiceContainer services, Patient existingPatient) {
+        super(owner, existingPatient == null ? "Register New Patient" : "Update Patient Demographics", ModalityType.APPLICATION_MODAL);
+        this.services = services;
         this.existingPatient = existingPatient;
 
-        initComponents();
-        if (existingPatient != null) {
-            populateFields();
-        }
-        pack();
+        setSize(470, 440);
         setResizable(false);
         setLocationRelativeTo(owner);
+        initComponents();
     }
 
     private void initComponents() {
@@ -43,59 +44,44 @@ public class PatientDialog extends JDialog {
         root.setBackground(ThemeColors.BG_LIGHT);
         root.setBorder(new EmptyBorder(20, 24, 20, 24));
 
-        JPanel headerPanel = new JPanel(new BorderLayout());
-        headerPanel.setOpaque(false);
-        JLabel titleLabel = new JLabel(existingPatient == null ? "New Patient Registration" : "Edit Patient Profile", IconFactory.getPatientsIcon(24), SwingConstants.LEFT);
-        titleLabel.setIconTextGap(10);
-        titleLabel.setFont(UIStyle.FONT_TITLE);
-        titleLabel.setForeground(ThemeColors.TEXT_PRIMARY);
+        JLabel title = new JLabel(existingPatient == null ? "New Patient Intake Form" : "Edit Patient (" + existingPatient.id() + ")");
+        title.setFont(UIStyle.FONT_TITLE);
+        title.setForeground(ThemeColors.PRIMARY_DARK);
+        root.add(title, BorderLayout.NORTH);
 
-        JLabel subtitleLabel = new JLabel(existingPatient == null
-                ? "Enter patient demographic and contact details"
-                : "Update contact details and residential address");
-        subtitleLabel.setFont(UIStyle.FONT_SMALL);
-        subtitleLabel.setForeground(ThemeColors.TEXT_SECONDARY);
+        JPanel form = UIStyle.createCard();
+        form.setLayout(new GridLayout(6, 2, 10, 12));
 
-        headerPanel.add(titleLabel, BorderLayout.NORTH);
-        headerPanel.add(subtitleLabel, BorderLayout.SOUTH);
-        root.add(headerPanel, BorderLayout.NORTH);
-
-        JPanel form = new JPanel(new GridBagLayout());
-        form.setOpaque(false);
-        GridBagConstraints gbc = new GridBagConstraints();
-        gbc.fill = GridBagConstraints.HORIZONTAL;
-        gbc.insets = new Insets(6, 6, 6, 6);
-
-        nameField = UIStyle.createStyledTextField(24);
-        dobField = UIStyle.createStyledTextField(24);
-        dobField.setText("1995-05-15");
-        genderCombo = new JComboBox<>(new String[]{"Male", "Female", "Other"});
+        nameField = UIStyle.createStyledTextField(18);
+        dobField = UIStyle.createStyledTextField(18);
+        dobField.setText("1995-01-01");
+        genderCombo = new JComboBox<>(new String[]{"Female", "Male", "Other"});
         genderCombo.setFont(UIStyle.FONT_REGULAR);
         genderCombo.setBackground(Color.WHITE);
-        addressField = UIStyle.createStyledTextField(24);
-        contactField = UIStyle.createStyledTextField(24);
-        emergencyContactField = UIStyle.createStyledTextField(24);
-
-        int row = 0;
-        addFormRow(form, gbc, row++, "Full Name *:", nameField);
-        addFormRow(form, gbc, row++, "Date of Birth (YYYY-MM-DD):", dobField);
-        addFormRow(form, gbc, row++, "Gender:", genderCombo);
-        addFormRow(form, gbc, row++, "Residential Address:", addressField);
-        addFormRow(form, gbc, row++, "Contact Number:", contactField);
-        addFormRow(form, gbc, row++, "Emergency Contact:", emergencyContactField);
+        phoneField = UIStyle.createStyledTextField(18);
+        addressField = UIStyle.createStyledTextField(18);
+        emergencyField = UIStyle.createStyledTextField(18);
 
         if (existingPatient != null) {
-            nameField.setEditable(false);
-            nameField.setBackground(ThemeColors.BORDER_LIGHT);
-            dobField.setEditable(false);
-            dobField.setBackground(ThemeColors.BORDER_LIGHT);
-            genderCombo.setEnabled(false);
+            nameField.setText(existingPatient.name());
+            dobField.setText(existingPatient.dob().toString());
+            genderCombo.setSelectedItem(existingPatient.gender());
+            phoneField.setText(existingPatient.phone());
+            addressField.setText(existingPatient.address());
+            emergencyField.setText(existingPatient.emergencyContact());
         }
+
+        addRow(form, "Full Name *:", nameField);
+        addRow(form, "Date of Birth (YYYY-MM-DD) *:", dobField);
+        addRow(form, "Gender *:", genderCombo);
+        addRow(form, "Phone (e.g., 0300-1234567) *:", phoneField);
+        addRow(form, "Residential Address *:", addressField);
+        addRow(form, "Emergency Contact:", emergencyField);
 
         root.add(form, BorderLayout.CENTER);
 
-        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
-        footer.setOpaque(false);
+        JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
+        btnRow.setOpaque(false);
 
         ModernButton cancelBtn = ModernButton.secondary("Cancel");
         cancelBtn.addActionListener(e -> dispose());
@@ -103,66 +89,51 @@ public class PatientDialog extends JDialog {
         ModernButton saveBtn = new ModernButton(existingPatient == null ? "Register Patient" : "Save Changes");
         saveBtn.addActionListener(e -> handleSave());
 
-        footer.add(cancelBtn);
-        footer.add(saveBtn);
-        root.add(footer, BorderLayout.SOUTH);
+        btnRow.add(cancelBtn);
+        btnRow.add(saveBtn);
+        root.add(btnRow, BorderLayout.SOUTH);
 
         setContentPane(root);
     }
 
-    private void addFormRow(JPanel panel, GridBagConstraints gbc, int row, String labelText, JComponent input) {
-        gbc.gridx = 0;
-        gbc.gridy = row;
-        gbc.weightx = 0.35;
-        JLabel lbl = new JLabel(labelText);
+    private void addRow(JPanel panel, String label, JComponent field) {
+        JLabel lbl = new JLabel(label);
         lbl.setFont(UIStyle.FONT_BOLD);
         lbl.setForeground(ThemeColors.TEXT_PRIMARY);
-        panel.add(lbl, gbc);
-
-        gbc.gridx = 1;
-        gbc.weightx = 0.65;
-        panel.add(input, gbc);
-    }
-
-    private void populateFields() {
-        nameField.setText(existingPatient.name);
-        dobField.setText(existingPatient.dob);
-        genderCombo.setSelectedItem(existingPatient.gender);
-        addressField.setText(existingPatient.address);
-        contactField.setText(existingPatient.phone);
-        emergencyContactField.setText(existingPatient.emergencyContact);
+        panel.add(lbl);
+        panel.add(field);
     }
 
     private void handleSave() {
-        String name = nameField.getText().trim();
-        if (name.isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Please enter a patient name.", "Input Required", JOptionPane.WARNING_MESSAGE);
-            return;
+        try {
+            LocalDate dob = LocalDate.parse(dobField.getText().trim());
+            if (existingPatient == null) {
+                services.patientService().registerPatient(
+                        nameField.getText(),
+                        dob,
+                        (String) genderCombo.getSelectedItem(),
+                        phoneField.getText(),
+                        addressField.getText(),
+                        emergencyField.getText()
+                );
+            } else {
+                services.patientService().updatePatient(
+                        existingPatient.id(),
+                        nameField.getText(),
+                        dob,
+                        (String) genderCombo.getSelectedItem(),
+                        phoneField.getText(),
+                        addressField.getText(),
+                        emergencyField.getText()
+                );
+            }
+            saved = true;
+            dispose();
+        } catch (DateTimeParseException ex) {
+            JOptionPane.showMessageDialog(this, "Invalid Date of Birth format. Use YYYY-MM-DD.", "Validation Error", JOptionPane.WARNING_MESSAGE);
+        } catch (ValidationException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Validation Error", JOptionPane.WARNING_MESSAGE);
         }
-        String dob = dobField.getText().trim();
-        String gender = (String) genderCombo.getSelectedItem();
-        String address = addressField.getText().trim();
-        String phone = contactField.getText().trim();
-        String emergency = emergencyContactField.getText().trim();
-
-        if (existingPatient == null) {
-            MockClinicData.getPatients().add(new PatientRow(
-                    MockClinicData.nextPatientId(),
-                    name,
-                    dob.isEmpty() ? "1995-01-01" : dob,
-                    gender != null ? gender : "Male",
-                    phone.isEmpty() ? "0300-0000000" : phone,
-                    address.isEmpty() ? "Lahore, Pakistan" : address,
-                    emergency.isEmpty() ? "0301-0000000" : emergency
-            ));
-        } else {
-            existingPatient.address = address;
-            existingPatient.phone = phone;
-            existingPatient.emergencyContact = emergency;
-        }
-
-        this.saved = true;
-        dispose();
     }
 
     public boolean isSaved() {

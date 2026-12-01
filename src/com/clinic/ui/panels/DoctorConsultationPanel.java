@@ -1,37 +1,48 @@
 package com.clinic.ui.panels;
 
+import com.clinic.di.ServiceContainer;
+import com.clinic.model.*;
+import com.clinic.model.enums.AppointmentStatus;
+import com.clinic.patterns.AppointmentQueueIterator;
+import com.clinic.patterns.ClinicEventBus;
+import com.clinic.service.ClinicWorkflowFacade;
 import com.clinic.ui.animation.ToastNotification;
+import com.clinic.ui.components.EntityTableModelAdapter;
 import com.clinic.ui.components.ModernButton;
 import com.clinic.ui.dialogs.DoctorAvailabilityDialog;
 import com.clinic.ui.dialogs.PatientHistoryDialog;
 import com.clinic.ui.dialogs.PrescriptionItemDialog;
-import com.clinic.ui.mock.MockClinicData;
-import com.clinic.ui.mock.MockClinicData.*;
 import com.clinic.ui.theme.IconFactory;
 import com.clinic.ui.theme.ThemeColors;
 import com.clinic.ui.theme.UIStyle;
+import com.clinic.validation.ValidationException;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
-import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * Presentation panel for Doctor Clinical Workstation and Electronic Prescription Editor UI.
+ * Doctor Clinical Workstation & Electronic Prescription Panel (FR17-FR23).
+ * Uses AppointmentQueueIterator for token-ordered traversal and ClinicWorkflowFacade for atomic finalization.
  */
 public class DoctorConsultationPanel extends JPanel {
-    private final UiUser currentUser;
+    private final ServiceContainer services;
+    private final User currentUser;
 
     private String currentDoctorId = "DOC-101";
-    private AppointmentRow activeAppointment;
-    private PatientRow activePatient;
-    private ConsultationMock activeConsultation;
+    private Appointment activeAppointment;
+    private Patient activePatient;
+    private final List<PrescriptionItem> currentRxItems = new ArrayList<>();
 
     private JLabel doctorSessionBadge;
     private ModernButton dutyStatusBtn;
-    private DefaultListModel<AppointmentRow> queueListModel;
-    private JList<AppointmentRow> queueList;
+    private ModernButton nextPatientBtn;
+    private DefaultListModel<Appointment> queueListModel;
+    private JList<Appointment> queueList;
+    private JLabel emptyQueueLabel;
 
     private JLabel patientBannerLabel;
     private ModernButton viewHistoryBtn;
@@ -40,13 +51,14 @@ public class DoctorConsultationPanel extends JPanel {
     private JTextArea notesArea;
 
     private JTable rxTable;
-    private DefaultTableModel rxTableModel;
+    private EntityTableModelAdapter<PrescriptionItem> rxTableModel;
     private ModernButton addRxBtn;
     private ModernButton removeRxBtn;
     private ModernButton finalizeBtn;
     private JLabel lockStatusBadge;
 
-    public DoctorConsultationPanel(UiUser currentUser) {
+    public DoctorConsultationPanel(ServiceContainer services, User currentUser) {
+        this.services = services;
         this.currentUser = currentUser;
         if (currentUser != null && currentUser.linkedDoctorId() != null) {
             this.currentDoctorId = currentUser.linkedDoctorId();
@@ -58,6 +70,15 @@ public class DoctorConsultationPanel extends JPanel {
 
         initComponents();
         loadDoctorQueue();
+
+        services.eventBus().subscribe(topic -> {
+            if (ClinicEventBus.TOPIC_APPOINTMENTS.equals(topic) || ClinicEventBus.TOPIC_DOCTORS.equals(topic)) {
+                SwingUtilities.invokeLater(() -> {
+                    refreshDutyButtonLabel();
+                    loadDoctorQueue();
+                });
+            }
+        });
     }
 
     private void initComponents() {
@@ -87,8 +108,8 @@ public class DoctorConsultationPanel extends JPanel {
         doctorSessionBadge.setFont(UIStyle.FONT_BOLD);
         doctorSessionBadge.setForeground(ThemeColors.PRIMARY_DARK);
 
-        DoctorRow doc = MockClinicData.findDoctorById(currentDoctorId).orElse(null);
-        String docDisplay = doc != null ? doc.name + " (" + doc.specialization + ")" : (currentUser != null ? currentUser.fullName() : "Doctor Session");
+        Doctor doc = services.doctorService().findById(currentDoctorId).orElse(null);
+        String docDisplay = doc != null ? doc.name() + " (" + doc.specialization() + ")" : (currentUser != null ? currentUser.fullName() : "Doctor Session");
         doctorSessionBadge.setText("Clinician: " + docDisplay);
 
         dutyStatusBtn = ModernButton.secondary("Duty Availability");
@@ -102,20 +123,28 @@ public class DoctorConsultationPanel extends JPanel {
         topPanel.add(doctorContextPanel, BorderLayout.EAST);
         add(topPanel, BorderLayout.NORTH);
 
-        // Split Layout
         JSplitPane splitPane = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT);
         splitPane.setDividerLocation(340);
         splitPane.setBorder(null);
         splitPane.setOpaque(false);
 
-        // Left: Patient Queue
+        // Left: Patient Queue + Iterator Navigation
         JPanel leftQueueCard = UIStyle.createCard();
         leftQueueCard.setLayout(new BorderLayout(0, 10));
 
+        JPanel queueHeader = new JPanel(new BorderLayout());
+        queueHeader.setOpaque(false);
         JLabel queueTitle = new JLabel("Today's Patient Queue:");
         queueTitle.setFont(UIStyle.FONT_HEADER);
         queueTitle.setForeground(ThemeColors.TEXT_PRIMARY);
-        leftQueueCard.add(queueTitle, BorderLayout.NORTH);
+
+        nextPatientBtn = new ModernButton("Next Patient →");
+        nextPatientBtn.setFont(UIStyle.FONT_SMALL);
+        nextPatientBtn.addActionListener(e -> selectNextScheduledPatient());
+
+        queueHeader.add(queueTitle, BorderLayout.WEST);
+        queueHeader.add(nextPatientBtn, BorderLayout.EAST);
+        leftQueueCard.add(queueHeader, BorderLayout.NORTH);
 
         queueListModel = new DefaultListModel<>();
         queueList = new JList<>(queueListModel);
@@ -125,287 +154,280 @@ public class DoctorConsultationPanel extends JPanel {
             @Override
             public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean isSelected, boolean cellHasFocus) {
                 super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus);
-                if (value instanceof AppointmentRow app) {
+                if (value instanceof Appointment app) {
                     setText(app.toString());
                     setBorder(new EmptyBorder(8, 8, 8, 8));
-                    if ("COMPLETED".equalsIgnoreCase(app.status)) {
-                        setForeground(ThemeColors.SUCCESS);
-                    } else if ("CANCELLED".equalsIgnoreCase(app.status)) {
-                        setForeground(ThemeColors.DANGER);
-                    } else {
-                        setForeground(ThemeColors.TEXT_PRIMARY);
+                    if (!isSelected) {
+                        setForeground(app.status() == AppointmentStatus.COMPLETED ? ThemeColors.SUCCESS : ThemeColors.TEXT_PRIMARY);
                     }
                 }
                 return this;
             }
         });
-
         queueList.addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) {
-                AppointmentRow selected = queueList.getSelectedValue();
-                if (selected != null) {
-                    loadAppointmentForConsultation(selected);
-                }
+                onQueueSelectionChanged();
             }
         });
+
+        emptyQueueLabel = new JLabel("No appointments scheduled for today.", IconFactory.getEmptyQueueIllustration(140, 110), SwingConstants.CENTER);
+        emptyQueueLabel.setHorizontalTextPosition(SwingConstants.CENTER);
+        emptyQueueLabel.setVerticalTextPosition(SwingConstants.BOTTOM);
+        emptyQueueLabel.setFont(UIStyle.FONT_SMALL);
+        emptyQueueLabel.setForeground(ThemeColors.TEXT_SECONDARY);
 
         JScrollPane queueScroll = new JScrollPane(queueList);
         queueScroll.setBorder(BorderFactory.createLineBorder(ThemeColors.BORDER));
         leftQueueCard.add(queueScroll, BorderLayout.CENTER);
-        splitPane.setLeftComponent(leftQueueCard);
 
-        // Right: Examination & Rx Form
-        JPanel rightWorkstation = new JPanel(new BorderLayout(0, 12));
-        rightWorkstation.setOpaque(false);
+        // Right: Consultation + Prescription Workspace
+        JPanel rightWorkspace = new JPanel(new BorderLayout(0, 12));
+        rightWorkspace.setOpaque(false);
+        rightWorkspace.setBorder(new EmptyBorder(0, 14, 0, 0));
 
-        JPanel patientCard = UIStyle.createCard();
-        patientCard.setLayout(new BorderLayout(12, 0));
-
-        patientBannerLabel = new JLabel("Select a patient from the queue to open clinical record.");
+        JPanel patientBar = UIStyle.createCard();
+        patientBar.setLayout(new BorderLayout(12, 0));
+        patientBannerLabel = new JLabel("Select a patient from the queue to open their medical record.");
         patientBannerLabel.setFont(UIStyle.FONT_HEADER);
-        patientBannerLabel.setForeground(ThemeColors.TEXT_PRIMARY);
+        patientBannerLabel.setForeground(ThemeColors.PRIMARY_DARK);
 
-        viewHistoryBtn = ModernButton.secondary("View Visit History");
+        JPanel barRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        barRight.setOpaque(false);
+        lockStatusBadge = new JLabel("");
+        lockStatusBadge.setFont(new Font("Segoe UI", Font.BOLD, 11));
+        lockStatusBadge.setOpaque(true);
+        lockStatusBadge.setVisible(false);
+
+        viewHistoryBtn = ModernButton.secondary("Examine Patient History");
         viewHistoryBtn.setEnabled(false);
         viewHistoryBtn.addActionListener(e -> {
             if (activePatient != null) {
-                new PatientHistoryDialog(SwingUtilities.getWindowAncestor(this), activePatient).setVisible(true);
+                new PatientHistoryDialog(SwingUtilities.getWindowAncestor(this), services, activePatient).setVisible(true);
             }
         });
+        barRight.add(lockStatusBadge);
+        barRight.add(viewHistoryBtn);
 
-        lockStatusBadge = new JLabel(" ");
-        lockStatusBadge.setFont(UIStyle.FONT_BOLD);
+        patientBar.add(patientBannerLabel, BorderLayout.CENTER);
+        patientBar.add(barRight, BorderLayout.EAST);
+        rightWorkspace.add(patientBar, BorderLayout.NORTH);
 
-        JPanel bannerActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        bannerActions.setOpaque(false);
-        bannerActions.add(lockStatusBadge);
-        bannerActions.add(viewHistoryBtn);
+        JPanel editorGrid = new JPanel(new GridLayout(1, 2, 14, 0));
+        editorGrid.setOpaque(false);
 
-        patientCard.add(patientBannerLabel, BorderLayout.CENTER);
-        patientCard.add(bannerActions, BorderLayout.EAST);
-        rightWorkstation.add(patientCard, BorderLayout.NORTH);
+        // Clinical Notes Card
+        JPanel notesCard = UIStyle.createCard();
+        notesCard.setLayout(new BoxLayout(notesCard, BoxLayout.Y_AXIS));
+        JLabel clinicalHdr = new JLabel("Clinical Assessment (FR18)");
+        clinicalHdr.setFont(UIStyle.FONT_HEADER);
+        clinicalHdr.setAlignmentX(Component.LEFT_ALIGNMENT);
 
-        JPanel formCard = UIStyle.createCard();
-        formCard.setLayout(new BoxLayout(formCard, BoxLayout.Y_AXIS));
-
-        JLabel findingsHeader = new JLabel("Clinical Examination & Diagnosis");
-        findingsHeader.setFont(UIStyle.FONT_HEADER);
-        findingsHeader.setForeground(ThemeColors.PRIMARY_DARK);
-        formCard.add(findingsHeader);
-        formCard.add(Box.createVerticalStrut(8));
-
-        JPanel findingsGrid = new JPanel(new GridLayout(3, 1, 6, 6));
-        findingsGrid.setOpaque(false);
-
-        symptomsArea = new JTextArea(2, 30);
-        symptomsArea.setFont(UIStyle.FONT_REGULAR);
-        symptomsArea.setBorder(UIStyle.createInputBorder());
+        symptomsArea = new JTextArea(4, 20);
         symptomsArea.setLineWrap(true);
-        JPanel sympPanel = new JPanel(new BorderLayout());
-        sympPanel.setOpaque(false);
-        sympPanel.add(new JLabel("Patient Symptoms:"), BorderLayout.NORTH);
-        sympPanel.add(new JScrollPane(symptomsArea), BorderLayout.CENTER);
+        symptomsArea.setWrapStyleWord(true);
+        symptomsArea.setFont(UIStyle.FONT_REGULAR);
 
-        diagnosisField = UIStyle.createStyledTextField(24);
-        JPanel diagPanel = new JPanel(new BorderLayout());
-        diagPanel.setOpaque(false);
-        diagPanel.add(new JLabel("Clinical Diagnosis *:"), BorderLayout.NORTH);
-        diagPanel.add(diagnosisField, BorderLayout.CENTER);
+        diagnosisField = UIStyle.createStyledTextField(20);
+        diagnosisField.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
+        diagnosisField.setAlignmentX(Component.LEFT_ALIGNMENT);
 
-        notesArea = new JTextArea(2, 30);
-        notesArea.setFont(UIStyle.FONT_REGULAR);
-        notesArea.setBorder(UIStyle.createInputBorder());
+        notesArea = new JTextArea(4, 20);
         notesArea.setLineWrap(true);
-        JPanel notesPanel = new JPanel(new BorderLayout());
-        notesPanel.setOpaque(false);
-        notesPanel.add(new JLabel("Consultation & Lifestyle Notes:"), BorderLayout.NORTH);
-        notesPanel.add(new JScrollPane(notesArea), BorderLayout.CENTER);
+        notesArea.setWrapStyleWord(true);
+        notesArea.setFont(UIStyle.FONT_REGULAR);
 
-        findingsGrid.add(sympPanel);
-        findingsGrid.add(diagPanel);
-        findingsGrid.add(notesPanel);
-        formCard.add(findingsGrid);
-        formCard.add(Box.createVerticalStrut(14));
+        notesCard.add(clinicalHdr);
+        notesCard.add(Box.createVerticalStrut(10));
+        notesCard.add(makeFieldLabel("Presenting Symptoms *:"));
+        notesCard.add(new JScrollPane(symptomsArea));
+        notesCard.add(Box.createVerticalStrut(10));
+        notesCard.add(makeFieldLabel("Primary Diagnosis *:"));
+        notesCard.add(diagnosisField);
+        notesCard.add(Box.createVerticalStrut(10));
+        notesCard.add(makeFieldLabel("Doctor's Clinical Notes:"));
+        notesCard.add(new JScrollPane(notesArea));
 
-        JPanel rxHeaderPanel = new JPanel(new BorderLayout());
-        rxHeaderPanel.setOpaque(false);
-        JLabel rxHeader = new JLabel("Electronic Prescription");
-        rxHeader.setFont(UIStyle.FONT_HEADER);
-        rxHeader.setForeground(ThemeColors.PRIMARY_DARK);
+        // Electronic Prescription Card
+        JPanel rxCard = UIStyle.createCard();
+        rxCard.setLayout(new BorderLayout(0, 10));
+        JLabel rxHdr = new JLabel("Electronic Prescription (FR19-FR21)");
+        rxHdr.setFont(UIStyle.FONT_HEADER);
+        rxCard.add(rxHdr, BorderLayout.NORTH);
 
-        JPanel rxButtons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
-        rxButtons.setOpaque(false);
-
-        addRxBtn = new ModernButton("+ Add Medicine");
-        addRxBtn.setEnabled(false);
-        addRxBtn.addActionListener(e -> {
-            if (activeConsultation == null) return;
-            PrescriptionItemDialog dlg = new PrescriptionItemDialog(SwingUtilities.getWindowAncestor(this));
-            dlg.setVisible(true);
-            RxItemRow item = dlg.getCreatedItem();
-            if (item != null) {
-                activeConsultation.items.add(item);
-                updateRxTable();
-                ToastNotification.showInfo(this, "Medicine Added", item.medicine + " added to prescription.");
-            }
+        String[] rxCols = {"Medicine", "Dosage", "Frequency", "Duration", "Instructions"};
+        rxTableModel = new EntityTableModelAdapter<>(rxCols, item -> new Object[]{
+                item.medicineName(), item.dosage(), item.frequency(), item.duration(), item.instructions()
         });
-
-        removeRxBtn = ModernButton.danger("Remove");
-        removeRxBtn.setEnabled(false);
-        removeRxBtn.addActionListener(e -> {
-            int row = rxTable.getSelectedRow();
-            if (activeConsultation != null && row >= 0 && row < activeConsultation.items.size()) {
-                activeConsultation.items.remove(row);
-                updateRxTable();
-            }
-        });
-
-        rxButtons.add(removeRxBtn);
-        rxButtons.add(addRxBtn);
-
-        rxHeaderPanel.add(rxHeader, BorderLayout.WEST);
-        rxHeaderPanel.add(rxButtons, BorderLayout.EAST);
-        formCard.add(rxHeaderPanel);
-        formCard.add(Box.createVerticalStrut(6));
-
-        String[] rxCols = {"Medicine Name", "Dosage", "Frequency", "Duration", "Instructions"};
-        rxTableModel = new DefaultTableModel(rxCols, 0) {
-            @Override
-            public boolean isCellEditable(int row, int column) {
-                return false;
-            }
-        };
         rxTable = new JTable(rxTableModel);
         UIStyle.styleTable(rxTable);
-        JScrollPane rxScroll = new JScrollPane(rxTable);
-        rxScroll.setPreferredSize(new Dimension(rxScroll.getPreferredSize().width, 140));
-        rxScroll.setBorder(BorderFactory.createLineBorder(ThemeColors.BORDER));
-        rxScroll.getViewport().setBackground(Color.WHITE);
-        formCard.add(rxScroll);
+        rxCard.add(new JScrollPane(rxTable), BorderLayout.CENTER);
 
-        rightWorkstation.add(formCard, BorderLayout.CENTER);
-
-        JPanel footer = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
-        footer.setOpaque(false);
-
-        finalizeBtn = ModernButton.success("✓ Finalize & Lock Consultation");
-        finalizeBtn.setEnabled(false);
+        JPanel rxActions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        rxActions.setOpaque(false);
+        removeRxBtn = ModernButton.secondary("Remove");
+        removeRxBtn.addActionListener(e -> {
+            int row = rxTable.getSelectedRow();
+            if (row >= 0) {
+                currentRxItems.remove(row);
+                rxTableModel.setRows(currentRxItems);
+            }
+        });
+        addRxBtn = ModernButton.secondary("+ Add Medicine");
+        addRxBtn.addActionListener(e -> {
+            PrescriptionItemDialog dlg = new PrescriptionItemDialog(SwingUtilities.getWindowAncestor(this));
+            dlg.setVisible(true);
+            if (dlg.getCreatedItem() != null) {
+                currentRxItems.add(dlg.getCreatedItem());
+                rxTableModel.setRows(currentRxItems);
+            }
+        });
+        finalizeBtn = ModernButton.success("Finalize & Lock Consultation");
         finalizeBtn.addActionListener(e -> handleFinalizeConsultation());
 
-        footer.add(finalizeBtn);
-        rightWorkstation.add(footer, BorderLayout.SOUTH);
+        rxActions.add(removeRxBtn);
+        rxActions.add(addRxBtn);
+        rxActions.add(finalizeBtn);
+        rxCard.add(rxActions, BorderLayout.SOUTH);
 
-        splitPane.setRightComponent(rightWorkstation);
+        editorGrid.add(notesCard);
+        editorGrid.add(rxCard);
+        rightWorkspace.add(editorGrid, BorderLayout.CENTER);
+
+        splitPane.setLeftComponent(leftQueueCard);
+        splitPane.setRightComponent(rightWorkspace);
         add(splitPane, BorderLayout.CENTER);
+
+        applyLockState(true);
     }
 
-    private void refreshDutyButtonLabel() {
-        if (dutyStatusBtn == null) return;
-        DoctorRow doc = MockClinicData.findDoctorById(currentDoctorId).orElse(null);
-        String status = doc != null ? doc.status : "AVAILABLE";
-        dutyStatusBtn.setText("Duty: " + status);
+    private JLabel makeFieldLabel(String text) {
+        JLabel lbl = new JLabel(text);
+        lbl.setFont(UIStyle.FONT_BOLD);
+        lbl.setAlignmentX(Component.LEFT_ALIGNMENT);
+        return lbl;
+    }
+
+    public void refreshDutyButtonLabel() {
+        Doctor doc = services.doctorService().findById(currentDoctorId).orElse(null);
+        if (doc != null && dutyStatusBtn != null) {
+            dutyStatusBtn.setText("Duty: " + doc.availabilityStatus().getLabel());
+        }
     }
 
     private void handleToggleOwnAvailability() {
-        DoctorRow doc = MockClinicData.findDoctorById(currentDoctorId).orElse(null);
+        Doctor doc = services.doctorService().findById(currentDoctorId).orElse(null);
         if (doc == null) return;
-        DoctorAvailabilityDialog dialog = new DoctorAvailabilityDialog(SwingUtilities.getWindowAncestor(this), doc);
-        dialog.setVisible(true);
-        if (dialog.isUpdated()) {
+        DoctorAvailabilityDialog dlg = new DoctorAvailabilityDialog(SwingUtilities.getWindowAncestor(this), services, doc);
+        dlg.setVisible(true);
+        if (dlg.isUpdated()) {
             refreshDutyButtonLabel();
-            ToastNotification.showSuccess(this, "Availability Updated", doc.name + " marked as " + doc.status + ".");
+            ToastNotification.showSuccess(this, "Duty Availability Updated", "Clinician duty status saved.");
         }
     }
 
     public void loadDoctorQueue() {
-        refreshDutyButtonLabel();
+        String selectedId = activeAppointment != null ? activeAppointment.apptId() : null;
         queueListModel.clear();
-        String today = LocalDate.now().toString();
-        for (AppointmentRow app : MockClinicData.getAppointments()) {
-            if (app.doctorId.equalsIgnoreCase(currentDoctorId) && app.date.equals(today)) {
-                queueListModel.addElement(app);
+        AppointmentQueueIterator iterator = services.appointmentService().getDoctorQueueIterator(currentDoctorId, LocalDate.now(), false);
+        int restoreIndex = -1;
+        int idx = 0;
+        for (Appointment a : iterator) {
+            queueListModel.addElement(a);
+            if (a.apptId().equals(selectedId)) {
+                restoreIndex = idx;
             }
+            idx++;
         }
-        resetConsultationEditor();
+        if (restoreIndex >= 0) {
+            queueList.setSelectedIndex(restoreIndex);
+        } else if (!queueListModel.isEmpty()) {
+            queueList.setSelectedIndex(0);
+        }
     }
 
-    private void loadAppointmentForConsultation(AppointmentRow app) {
-        this.activeAppointment = app;
-        this.activePatient = MockClinicData.findPatientById(app.patientId).orElse(null);
-
-        if (activePatient != null) {
-            patientBannerLabel.setText(activePatient.name + " (" + activePatient.gender + " | DOB: " + activePatient.dob + ") — " + activePatient.phone);
-            viewHistoryBtn.setEnabled(true);
+    private void selectNextScheduledPatient() {
+        AppointmentQueueIterator scheduledIter = services.appointmentService().getDoctorQueueIterator(currentDoctorId, LocalDate.now(), true);
+        if (!scheduledIter.hasNext()) {
+            ToastNotification.showInfo(this, "Queue Complete", "No pending scheduled patients remain in today's queue.");
+            return;
         }
+        Appointment next = scheduledIter.next();
+        for (int i = 0; i < queueListModel.size(); i++) {
+            if (queueListModel.get(i).apptId().equals(next.apptId())) {
+                queueList.setSelectedIndex(i);
+                break;
+            }
+        }
+    }
 
-        this.activeConsultation = MockClinicData.getOrCreateMockConsultation(app.apptId);
-        symptomsArea.setText(activeConsultation.symptoms);
-        diagnosisField.setText(activeConsultation.diagnosis);
-        notesArea.setText(activeConsultation.notes);
+    private void onQueueSelectionChanged() {
+        activeAppointment = queueList.getSelectedValue();
+        if (activeAppointment == null) {
+            activePatient = null;
+            viewHistoryBtn.setEnabled(false);
+            applyLockState(true);
+            return;
+        }
+        activePatient = services.patientService().findById(activeAppointment.patientId()).orElse(null);
+        viewHistoryBtn.setEnabled(activePatient != null);
+        String pInfo = activePatient != null
+                ? activePatient.name() + " (" + activePatient.id() + ") • " + activePatient.gender() + " • DOB: " + activePatient.dob()
+                : activeAppointment.patientName();
+        patientBannerLabel.setText("Active Encounter: " + pInfo);
 
-        updateRxTable();
-        applyLockState(activeConsultation.locked);
+        Consultation existing = services.consultationService().findByAppointmentId(activeAppointment.apptId()).orElse(null);
+        currentRxItems.clear();
+        if (existing != null) {
+            symptomsArea.setText(existing.symptoms());
+            diagnosisField.setText(existing.diagnosis());
+            notesArea.setText(existing.clinicalNotes());
+            currentRxItems.addAll(existing.prescriptionItems());
+            applyLockState(existing.isLocked());
+        } else {
+            symptomsArea.setText("");
+            diagnosisField.setText("");
+            notesArea.setText("");
+            applyLockState(activeAppointment.status() != AppointmentStatus.SCHEDULED);
+        }
+        rxTableModel.setRows(currentRxItems);
+    }
+
+    private void handleFinalizeConsultation() {
+        if (activeAppointment == null) return;
+        try {
+            ClinicWorkflowFacade.FinalizationResult result = services.workflowFacade().finalizeConsultationAndGenerateBill(
+                    activeAppointment.apptId(),
+                    currentDoctorId,
+                    symptomsArea.getText(),
+                    diagnosisField.getText(),
+                    notesArea.getText(),
+                    currentRxItems
+            );
+            applyLockState(true);
+            loadDoctorQueue();
+            ToastNotification.showSuccess(this, "Consultation Locked",
+                    "Record finalized & Bill " + result.generatedBill().billId() + " sent to Cashier.");
+        } catch (ValidationException ex) {
+            ToastNotification.showWarning(this, "Validation / Immutability", ex.getMessage());
+        }
     }
 
     private void applyLockState(boolean locked) {
         symptomsArea.setEditable(!locked);
         diagnosisField.setEditable(!locked);
         notesArea.setEditable(!locked);
-        addRxBtn.setEnabled(!locked);
-        removeRxBtn.setEnabled(!locked);
-        finalizeBtn.setEnabled(!locked);
+        addRxBtn.setEnabled(!locked && activeAppointment != null);
+        removeRxBtn.setEnabled(!locked && activeAppointment != null);
+        finalizeBtn.setEnabled(!locked && activeAppointment != null);
 
-        if (activeConsultation == null) {
-            lockStatusBadge.setText(" ");
-        } else if (locked) {
-            lockStatusBadge.setText("LOCKED");
+        if (activeAppointment != null && locked) {
+            lockStatusBadge.setText("  ● LOCKED - COMPLETED  ");
+            lockStatusBadge.setBackground(new Color(236, 253, 245));
             lockStatusBadge.setForeground(ThemeColors.SUCCESS);
+            lockStatusBadge.setBorder(new EmptyBorder(4, 10, 4, 10));
+            lockStatusBadge.setVisible(true);
         } else {
-            lockStatusBadge.setText("IN-PROGRESS");
-            lockStatusBadge.setForeground(ThemeColors.WARNING);
+            lockStatusBadge.setVisible(false);
         }
-    }
-
-    private void updateRxTable() {
-        rxTableModel.setRowCount(0);
-        if (activeConsultation == null) return;
-        for (RxItemRow item : activeConsultation.items) {
-            rxTableModel.addRow(new Object[]{item.medicine, item.dosage, item.frequency, item.duration, item.instructions});
-        }
-    }
-
-    private void resetConsultationEditor() {
-        activeAppointment = null;
-        activePatient = null;
-        activeConsultation = null;
-        rxTableModel.setRowCount(0);
-
-        patientBannerLabel.setText("Select a patient from the queue to open clinical record.");
-        viewHistoryBtn.setEnabled(false);
-        symptomsArea.setText("");
-        diagnosisField.setText("");
-        notesArea.setText("");
-        applyLockState(true);
-    }
-
-    private void handleFinalizeConsultation() {
-        if (activeConsultation == null || activeAppointment == null) return;
-
-        String diagnosis = diagnosisField.getText().trim();
-        if (diagnosis.isEmpty()) {
-            ToastNotification.showWarning(this, "Diagnosis Missing", "Please enter a clinical diagnosis.");
-            diagnosisField.requestFocus();
-            return;
-        }
-
-        activeConsultation.symptoms = symptomsArea.getText().trim();
-        activeConsultation.diagnosis = diagnosis;
-        activeConsultation.notes = notesArea.getText().trim();
-        activeConsultation.locked = true;
-        activeAppointment.status = "COMPLETED";
-
-        applyLockState(true);
-        queueList.repaint();
-        ToastNotification.showSuccess(this, "Consultation Finalized", "Clinical view locked for " + activeAppointment.patientName + ".");
     }
 }
