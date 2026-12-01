@@ -39,6 +39,10 @@ bin/
 out/
 build/
 target/
+data/
+*.db
+*.db-journal
+*.db-wal
 
 # IDE / Editor folders
 .idea/
